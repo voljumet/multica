@@ -1,4 +1,10 @@
 {
+  "daemon_setup": {
+    "loading": "연결 설정을 불러오는 중...",
+    "error": "연결 설정을 불러오지 못했습니다. 네트워크 연결을 확인하세요. 자동으로 다시 시도합니다.",
+    "unknown": "서버의 연결 설정을 확인할 수 없습니다. 관리자에게 서버 업데이트를 요청하세요.",
+    "incomplete": "연결 설정이 완전하지 않습니다. 관리자에게 서버의 공개 URL 설정을 요청하세요."
+  },
   "avatar_upload": {
     "change": "아바타 변경",
     "remove": "제거",
@@ -8,7 +14,10 @@
     "upload_image": "이미지 업로드",
     "emoji_label": "이모지",
     "more_emojis": "이모지 더 보기…",
-    "emoji_loading": "불러오는 중…"
+    "emoji_loading": "불러오는 중…",
+    "generate": "아바타 생성",
+    "roll": "다시 생성",
+    "use_this": "이것 사용"
   },
   "avatar_crop": {
     "title": "아바타 편집",
@@ -35,6 +44,7 @@
   "cancel": "취소",
   "delete": "삭제",
   "confirm": "확인",
+  "more_actions": "추가 작업",
   "loading": "로딩 중...",
   "time": {
     "just_now": "방금 전",

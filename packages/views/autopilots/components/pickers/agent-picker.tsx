@@ -2,8 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Bot } from "lucide-react";
-import { isGitLabPersonaAgent } from "@multica/core/agents";
+import { Bot, CircleDashed } from "@multica/ui/icons";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { isAgentRuntimeBound } from "@multica/core/agents";
 import { agentListOptions, squadListOptions } from "@multica/core/workspace/queries";
@@ -28,12 +27,14 @@ export function AgentPicker({
   onChange,
   trigger: customTrigger,
   triggerRender,
+  emptyOption,
   align = "start",
 }: {
   assignee: AssigneeSelection | null;
   onChange: (next: AssigneeSelection) => void;
   trigger?: React.ReactNode;
   triggerRender?: React.ReactElement;
+  emptyOption?: { label: string; onSelect: () => void };
   align?: "start" | "center" | "end";
 }) {
   const { t } = useT("autopilots");
@@ -43,10 +44,7 @@ export function AgentPicker({
   const { data: agents = [] } = useQuery(agentListOptions(wsId));
   const { data: squads = [] } = useQuery(squadListOptions(wsId));
 
-  const activeAgents = useMemo(
-    () => agents.filter((a) => !a.archived_at && !isGitLabPersonaAgent(a)),
-    [agents],
-  );
+  const activeAgents = useMemo(() => agents.filter((a) => !a.archived_at), [agents]);
   const activeSquads = useMemo(() => squads.filter((s) => !s.archived_at), [squads]);
   const agentsById = useMemo(
     () => new Map(activeAgents.map((agent) => [agent.id, agent])),
@@ -96,6 +94,11 @@ export function AgentPicker({
                 />
                 <span className="truncate">{selectedName}</span>
               </>
+            ) : !assignee && emptyOption ? (
+              <>
+                <CircleDashed className="size-3 text-muted-foreground" />
+                <span>{emptyOption.label}</span>
+              </>
             ) : (
               <>
                 <Bot className="size-3" />
@@ -106,6 +109,19 @@ export function AgentPicker({
         )
       }
     >
+      {emptyOption && (
+        <PickerItem
+          emptyValue
+          selected={!assignee}
+          onClick={() => {
+            emptyOption.onSelect();
+            setOpen(false);
+          }}
+        >
+          <CircleDashed className="size-4 text-muted-foreground" />
+          <span>{emptyOption.label}</span>
+        </PickerItem>
+      )}
       {filteredAgents.length === 0 && filteredSquads.length === 0 ? (
         <PickerEmpty />
       ) : (

@@ -75,7 +75,7 @@ func TestDetectBuiltinRuntimes_ProbesRunConcurrently(t *testing.T) {
 	// Output is sorted by provider so the registration payload is deterministic
 	// despite random map iteration and nondeterministic completion order.
 	for i := 1; i < len(runtimes); i++ {
-		if runtimes[i-1]["type"].(string) > runtimes[i]["type"].(string) {
+		if runtimes[i-1]["type"] > runtimes[i]["type"] {
 			t.Fatalf("runtimes not sorted by type: %q before %q", runtimes[i-1]["type"], runtimes[i]["type"])
 		}
 	}
@@ -120,7 +120,7 @@ func TestDetectBuiltinRuntimes_SkipsFailedProbes(t *testing.T) {
 	runtimes, _, _ := d.detectBuiltinRuntimes(context.Background())
 	got := map[string]bool{}
 	for _, rt := range runtimes {
-		got[rt["type"].(string)] = true
+		got[rt["type"]] = true
 	}
 	if len(runtimes) != 2 || !got["claude"] || !got["codex"] {
 		t.Fatalf("expected only claude+codex to register, got %v", runtimes)

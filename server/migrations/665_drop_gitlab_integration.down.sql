@@ -1,0 +1,7 @@
+-- No-op by design. Reversing this migration would mean re-creating
+-- gitlab_connection / gitlab_merge_request / gitlab_issue / gitlab_user_link
+-- empty and re-adding comment.gitlab_note_id with no data — not a real
+-- rollback, since the dropped rows (connections, synced MRs/issues, note
+-- links, the deleted persona agents) are gone for good. If the GitLab
+-- integration is ever rebuilt, it should run through a fresh migration
+-- rather than resurrecting this one's empty shell.

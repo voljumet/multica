@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/multica-ai/multica/server/internal/logger"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -20,12 +21,7 @@ import (
 // errSkillNotRefreshable marks a skill whose stored provenance cannot be
 // re-fetched: manual skills, archive uploads (no origin), runtime-local
 // copies, or a hand-edited origin whose source_url no longer matches its type.
-var errSkillNotRefreshable = errors.New("this skill was not imported from a refreshable source (GitHub, skills.sh, ClawHub, or a connected GitLab instance)")
-
-// errGitLabNotConnectedForRefresh mirrors the import-time GitLab connection
-// check: a skill imported from GitLab cannot be refreshed once the
-// workspace's GitLab connection is removed.
-var errGitLabNotConnectedForRefresh = errors.New("no GitLab connection found for this workspace — connect GitLab in Settings first")
+var errSkillNotRefreshable = errors.New("this skill was not imported from a refreshable source (GitHub, skills.sh, or ClawHub)")
 
 // skillOriginRef is the minimal provenance needed to re-run an import.
 type skillOriginRef struct {
@@ -68,8 +64,6 @@ func refreshableOriginSource(originType string) (importSource, bool) {
 		return sourceSkillsSh, true
 	case "clawhub":
 		return sourceClawHub, true
-	case "gitlab":
-		return sourceGitLab, true
 	default:
 		return 0, false
 	}
@@ -79,8 +73,7 @@ func refreshableOriginSource(originType string) (importSource, bool) {
 // provenance. Eligibility is validated before any network call: a
 // non-refreshable origin type, an empty source_url, or a source_url that does
 // not resolve to the origin's own source (hand-edited config) all return
-// errSkillNotRefreshable without contacting the upstream. GitLab is a method
-// (not a free function) because it needs the workspace's cached OAuth2 token.
+// errSkillNotRefreshable without contacting the upstream.
 func (h *Handler) fetchImportedSkillFromOrigin(ctx context.Context, httpClient *http.Client, workspaceID pgtype.UUID, origin skillOriginRef) (*importedSkill, error) {
 	expected, ok := refreshableOriginSource(origin.Type)
 	if !ok || origin.SourceURL == "" {
@@ -97,12 +90,6 @@ func (h *Handler) fetchImportedSkillFromOrigin(ctx context.Context, httpClient *
 		return fetchFromSkillsSh(ctx, httpClient, normalized)
 	case sourceGitHub:
 		return fetchFromGitHub(ctx, httpClient, normalized)
-	case sourceGitLab:
-		token, err := h.gitlabAccessTokenForWorkspace(ctx, workspaceID)
-		if err != nil {
-			return nil, errGitLabNotConnectedForRefresh
-		}
-		return fetchFromGitLab(httpClient, token, normalized)
 	}
 	return nil, errSkillNotRefreshable
 }
@@ -172,8 +159,6 @@ func (h *Handler) RefreshSkill(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, errSkillNotRefreshable):
 			writeError(w, http.StatusUnprocessableEntity, err.Error())
-		case errors.Is(err, errGitLabNotConnectedForRefresh):
-			writeError(w, http.StatusBadRequest, err.Error())
 		default:
 			status, msg := importFetchErrorResponse(ctx, err)
 			writeError(w, status, msg)
@@ -188,6 +173,7 @@ func (h *Handler) RefreshSkill(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp, err := h.overwriteSkillWithFiles(r.Context(), skillOverwriteInput{
+		VersionSource: skillVersionSourceRefresh,
 		WorkspaceID:   skill.WorkspaceID,
 		TargetSkillID: skill.ID,
 		UserID:        userID,
@@ -209,7 +195,8 @@ func (h *Handler) RefreshSkill(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, errSkillOverwriteNameConflict):
 			writeError(w, http.StatusConflict, "a skill named \""+newName+"\" already exists in this workspace")
 		default:
-			writeError(w, http.StatusInternalServerError, "failed to update skill from source: "+err.Error())
+			slog.Warn("update skill from source failed", append(logger.RequestAttrs(r), "error", err)...)
+			writeError(w, http.StatusInternalServerError, "failed to update skill from source")
 		}
 		return
 	}

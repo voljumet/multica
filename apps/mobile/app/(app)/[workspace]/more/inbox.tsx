@@ -5,8 +5,8 @@ import {
   FlatList,
   View,
 } from "react-native";
-import { Stack, router } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
+import { Stack, router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import type { InboxItem } from "@multica/core/types";
 import { Text } from "@/components/ui/text";
@@ -53,14 +53,19 @@ export default function InboxPage() {
   const archiveAllRead = useArchiveAllReadInbox();
   const archiveCompleted = useArchiveCompletedInbox();
 
-  const onPressItem = (item: InboxItem) => {
-    if (!item.read) {
-      markRead.mutate(item.id);
-    }
+  const onPressItem = useCallback((item: InboxItem) => {
+    // Read on every opening: a read row can hide older unread notifications.
+    // The mutation patches synchronously before iOS captures the source
+    // snapshot for the native stack push transition.
+    markRead.mutate(item.id);
     const target = getInboxNavigationTarget(item, wsSlug, String(Date.now()));
     if (target) router.push(target);
-  };
+  }, [markRead, wsSlug]);
 
+  // Trailing batch menu — mirrors web's dropdown
+  // (packages/views/inbox/components/inbox-page.tsx). "Mark all read" is
+  // first (most common batch op); "Archive all" is destructive so it gets
+  // the iOS red treatment + Alert confirm.
   const onPressMenu = useCallback(() => {
     const options = [
       t("common:actions.cancel"),
@@ -96,7 +101,7 @@ export default function InboxPage() {
         }
       },
     );
-  }, [markAllRead, archiveAllRead, archiveCompleted, archiveAll]);
+  }, [markAllRead, archiveAllRead, archiveCompleted, archiveAll, t]);
 
   const inboxHeaderRight = useCallback(
     () => (
@@ -150,6 +155,9 @@ export default function InboxPage() {
   );
 }
 
+// Loading state — 6 row-shaped Skeletons matching InboxRow's layout
+// (avatar circle + two text lines). Perceived perf wins over a centered
+// spinner because the eye immediately sees the list-like structure.
 function InboxLoading() {
   return (
     <View className="px-4 pt-4 gap-4">

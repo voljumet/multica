@@ -8,8 +8,12 @@
  * hide entirely.
  *
  * Both entry points (the in-card AgentActivityRow and the Stack-header
- * AgentHeaderBadge) push this route. Tapping a row opens the per-task
- * transcript at `issue/[id]/runs/[taskId]`.
+ * AgentHeaderBadge) now `router.push("/[workspace]/issue/[id]/runs")` —
+ * the legacy `useRunsSheetStore` is gone since the route system is the
+ * single source of truth for what's open.
+ *
+ * Past rows push a task-id-addressed execution-record screen. Keeping the
+ * identifier in the route makes deep links and cache misses deterministic.
  */
 import { useMemo } from "react";
 import { ScrollView, View } from "react-native";

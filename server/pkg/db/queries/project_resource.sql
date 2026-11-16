@@ -16,14 +16,6 @@ SELECT * FROM project_resource
 WHERE project_id = ANY(sqlc.arg('project_ids')::uuid[])
 ORDER BY project_id, position ASC, created_at ASC;
 
--- name: ListGithubRepoProjectResourcesByWorkspace :many
--- Used by GitLab issue webhooks to map a GitLab project (repo URL / path)
--- onto a Multica project via its attached github_repo resource.
-SELECT * FROM project_resource
-WHERE workspace_id = $1
-  AND resource_type = 'github_repo'
-ORDER BY created_at ASC, id ASC;
-
 -- name: GetProjectResource :one
 SELECT * FROM project_resource
 WHERE id = $1;
@@ -31,6 +23,14 @@ WHERE id = $1;
 -- name: GetProjectResourceInWorkspace :one
 SELECT * FROM project_resource
 WHERE id = $1 AND workspace_id = $2;
+
+-- name: GetProjectResourceInWorkspaceForUpdate :one
+-- Same row as GetProjectResourceInWorkspace, but takes a row lock held until
+-- the caller's transaction ends, serializing the read-decide-write flow in
+-- UpdateProjectResource against competing partial updates (#9238).
+SELECT * FROM project_resource
+WHERE id = $1 AND workspace_id = $2
+FOR UPDATE;
 
 -- name: CreateProjectResource :one
 INSERT INTO project_resource (

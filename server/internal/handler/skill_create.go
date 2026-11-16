@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	skillpkg "github.com/multica-ai/multica/server/internal/skill"
+	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -19,6 +20,9 @@ type skillCreateInput struct {
 	Content     string
 	Config      any
 	Files       []CreateSkillFileRequest
+	// VersionSource labels the skill's first version. Empty means
+	// skillVersionSourceCreate.
+	VersionSource string
 }
 
 // createSkillWithFilesInTx writes a skill plus its supporting files using the
@@ -65,6 +69,17 @@ func createSkillWithFilesInTx(ctx context.Context, qtx *db.Queries, input skillC
 		fileResps = append(fileResps, skillFileToResponse(sf))
 	}
 
+	source := input.VersionSource
+	if source == "" {
+		source = skillVersionSourceCreate
+	}
+	if _, err := recordSkillVersion(ctx, qtx, skill.ID, skillVersionRecord{
+		Source:    source,
+		CreatedBy: input.CreatorID,
+	}); err != nil {
+		return SkillWithFilesResponse{}, err
+	}
+
 	return SkillWithFilesResponse{
 		SkillResponse: skillToResponse(skill),
 		Files:         fileResps,
@@ -107,7 +122,7 @@ var (
 type skillOverwriteInput struct {
 	WorkspaceID   pgtype.UUID
 	TargetSkillID pgtype.UUID
-	UserID        string // re-checked against the skill creator inside the tx unless AllowManager
+	UserID        string // re-checked against the skill creator inside the tx
 	// ExpectedName, when non-empty, must equal the target's current name. Guards
 	// against a client sending the wrong target_skill_id and overwriting a
 	// different skill than the one the conflict dialog showed the user. The
@@ -120,24 +135,21 @@ type skillOverwriteInput struct {
 	// AllowOverwrite overrides the in-tx permission recheck. Nil keeps the
 	// default creator-only policy (canOverwriteSkillByLocalImport).
 	AllowOverwrite func(userID string, skill db.Skill) bool
-	// AllowManager skips the creator-only check entirely. Handlers that set
-	// this MUST already have verified canManageSkill (creator or workspace
-	// owner/admin). Used by URL refresh so admins can roll out skill updates
-	// across customer workspaces without being the original importer.
-	AllowManager bool
-	Description  string
-	Content      string
-	Config       any
-	Files        []CreateSkillFileRequest
+	Description    string
+	Content        string
+	Config         any
+	Files          []CreateSkillFileRequest
+	// VersionSource labels the version this overwrite records. Empty means
+	// skillVersionSourceImport.
+	VersionSource string
 }
 
 // overwriteSkillWithFiles re-imports a bundle onto an existing skill in a single
 // transaction. It re-verifies, inside that tx, that the target still exists in
-// the workspace and that UserID may overwrite it (creator-only by default — see
-// canOverwriteSkillByLocalImport; AllowManager opts into manager-grade access).
-// A target deleted or a creator change between the user's confirm and this write
-// fails cleanly via errSkillOverwriteNotFound / errSkillOverwriteForbidden rather
-// than falling back to create.
+// the workspace and that UserID may overwrite it (creator-only — see
+// canOverwriteSkillByLocalImport). A target deleted or a creator change between
+// the user's confirm and this write fails cleanly via errSkillOverwriteNotFound
+// / errSkillOverwriteForbidden rather than falling back to create.
 //
 // Preserved: id, created_by, created_at, name, and agent_skill bindings (the
 // row identity and the binding table are never touched). Replaced: description,
@@ -175,7 +187,7 @@ func (h *Handler) overwriteSkillWithFiles(ctx context.Context, input skillOverwr
 	if allowOverwrite == nil {
 		allowOverwrite = canOverwriteSkillByLocalImport
 	}
-	if !input.AllowManager && !allowOverwrite(input.UserID, existing) {
+	if !allowOverwrite(input.UserID, existing) {
 		return SkillWithFilesResponse{}, errSkillOverwriteForbidden
 	}
 	// The overwrite is keyed on target_skill_id, but the conflict the user
@@ -184,6 +196,10 @@ func (h *Handler) overwriteSkillWithFiles(ctx context.Context, input skillOverwr
 	// one skill's content onto another.
 	if input.ExpectedName != "" && existing.Name != input.ExpectedName {
 		return SkillWithFilesResponse{}, errSkillOverwriteNameMismatch
+	}
+
+	if err := ensureSkillVersionBaseline(ctx, qtx, existing.ID); err != nil {
+		return SkillWithFilesResponse{}, err
 	}
 
 	// Name stays unset by default (COALESCE keeps the existing name): the
@@ -230,6 +246,21 @@ func (h *Handler) overwriteSkillWithFiles(ctx context.Context, input skillOverwr
 			return SkillWithFilesResponse{}, err
 		}
 		fileResps = append(fileResps, skillFileToResponse(sf))
+	}
+
+	source := input.VersionSource
+	if source == "" {
+		source = skillVersionSourceImport
+	}
+	var versionAuthor pgtype.UUID
+	if u, err := util.ParseUUID(input.UserID); err == nil {
+		versionAuthor = u
+	}
+	if _, err := recordSkillVersion(ctx, qtx, skill.ID, skillVersionRecord{
+		Source:    source,
+		CreatedBy: versionAuthor,
+	}); err != nil {
+		return SkillWithFilesResponse{}, err
 	}
 
 	if err := tx.Commit(ctx); err != nil {

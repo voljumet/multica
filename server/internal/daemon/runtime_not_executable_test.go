@@ -258,7 +258,7 @@ func TestDeregisterRevivedRuntimes_ReattachesTheUnusableReason(t *testing.T) {
 		})
 	})
 
-	inFlight := []map[string]any{{"name": "Codex", "type": "codex", "version": "9.9.9", "status": "online"}}
+	inFlight := []map[string]string{{"name": "Codex", "type": "codex", "version": "9.9.9", "status": "online"}}
 	respCh := make(chan *RegisterResponse, 1)
 	go func() {
 		resp, err := d.registerBuiltinRuntimesForWorkspaceLocked(context.Background(), "ws-1", inFlight)

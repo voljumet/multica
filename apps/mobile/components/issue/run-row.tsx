@@ -2,55 +2,51 @@
  * Single row inside the agent-runs formSheet route
  * (`app/(app)/[workspace]/issue/[id]/runs.tsx`). Same component for active
  * and past tasks —
- * the trailing Cancel button is conditional on `status in {queued,
- * dispatched, running, waiting_local_directory}`, Retry on failed /
- * cancelled (web Execution Log parity), and the status badge / colour
- * swaps based on the AgentTask.status enum.
+ * the trailing Cancel button is available for every cancellable status,
+ * and the status badge / colour swaps based on the AgentTask.status enum.
  *
- * Tapping the row opens the per-task transcript
- * (`issue/[id]/runs/[taskId]`) — live while the task is active, historical
- * once terminal. Cancel / Retry stay separate controls so a mis-tap on
- * Stop doesn't open the log.
+ * Terminal runs open their persisted execution record. Active rows keep the
+ * cancel affordance and are not links: this route is for historical records.
  */
 import { Alert, Pressable, View } from "react-native";
+import { Ionicons } from "@expo/vector-icons";
+import { useColorScheme } from "nativewind";
 import { router } from "expo-router";
 import type { AgentTask } from "@multica/core/types";
 import { Text } from "@/components/ui/text";
 import { ActorAvatar } from "@/components/ui/actor-avatar";
-import {
-  rerunErrorMessage,
-  useCancelTask,
-  useRerunTask,
-} from "@/data/mutations/issues";
+import { RunCancelButton } from "./run-cancel-button";
+import { rerunErrorMessage, useRerunTask } from "@/data/mutations/issues";
 import { useActorLookup } from "@/data/use-actor-name";
-import { useWorkspaceStore } from "@/data/workspace-store";
 import { runFailureBadgeLabel } from "@/lib/run-failure-badge";
 import { timeAgo } from "@/lib/time-ago";
 import { useT } from "@/lib/i18n";
+import { isCancellableRunStatus, runTranscriptRoute } from "@/lib/run-transcript";
+import { useWorkspaceStore } from "@/data/workspace-store";
+import { THEME } from "@/lib/theme";
 
 interface Props {
   task: AgentTask;
   issueId: string;
 }
 
-const ACTIVE_STATUSES: readonly AgentTask["status"][] = [
-  "queued",
-  "dispatched",
-  "waiting_local_directory",
-  "running",
+const TERMINAL_STATUSES: readonly AgentTask["status"][] = [
+  "completed",
+  "failed",
+  "cancelled",
 ];
 
 export function RunRow({ task, issueId }: Props) {
   const { getName } = useActorLookup();
-  const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
   const { t } = useT("issues");
-  const isActive = ACTIVE_STATUSES.includes(task.status);
+  const { colorScheme } = useColorScheme();
+  const theme = THEME[colorScheme === "dark" ? "dark" : "light"];
+  const workspace = useWorkspaceStore((s) => s.currentWorkspaceSlug);
+  const isActive = isCancellableRunStatus(task.status);
+  const isTerminal = TERMINAL_STATUSES.includes(task.status);
   // Retry only for terminal-but-not-success rows — matches web
   // `PastRow.canRetry` in packages/views/issues/components/execution-log-section.tsx.
-  // Passing task.id targets this row's agent so a reassignment / @-mention
-  // agent is not displaced by the issue's current assignee.
-  const canRetry =
-    task.status === "failed" || task.status === "cancelled";
+  const canRetry = task.status === "failed" || task.status === "cancelled";
   const summary =
     task.trigger_summary?.trim() || fallbackSummary(task, t);
   // Past tasks use completed_at when present (server fills it for terminal
@@ -58,48 +54,49 @@ export function RunRow({ task, issueId }: Props) {
   // long it's been waiting.
   const timestamp = task.completed_at || task.created_at;
 
-  const openTranscript = () => {
-    if (!wsSlug) return;
-    router.push({
-      pathname: "/[workspace]/issue/[id]/runs/[taskId]",
-      params: {
-        workspace: wsSlug,
-        id: issueId,
-        taskId: task.id,
-      },
-    });
-  };
+  const content = (
+    <>
+      <ActorAvatar type="agent" id={task.agent_id} size={28} showPresence />
+      <View className="flex-1 gap-1">
+        <Text
+          className="text-sm text-foreground"
+          numberOfLines={2}
+        >
+          <Text className="font-medium">{getName("agent", task.agent_id)}</Text>
+          <Text className="text-muted-foreground"> · {summary}</Text>
+        </Text>
+        <View className="flex-row items-center gap-2">
+          <StatusBadge task={task} />
+          <Text className="text-xs text-muted-foreground">
+            {timestamp ? timeAgo(timestamp) : ""}
+          </Text>
+        </View>
+      </View>
+      {isActive ? <RunCancelButton taskId={task.id} issueId={issueId} /> : null}
+      {canRetry ? <RetryButton taskId={task.id} issueId={issueId} /> : null}
+      {isTerminal ? (
+        <Ionicons
+          name="chevron-forward"
+          size={16}
+          color={theme.mutedForeground}
+        />
+      ) : null}
+    </>
+  );
+
+  if (!isTerminal || !workspace) {
+    return <View className="flex-row items-start gap-3 py-2">{content}</View>;
+  }
 
   return (
-    <View className="flex-row items-start gap-3 py-2">
-      <Pressable
-        onPress={openTranscript}
-        className="flex-1 flex-row items-start gap-3 active:opacity-70"
-        accessibilityRole="button"
-        accessibilityLabel={`Open transcript for ${getName("agent", task.agent_id)}`}
-      >
-        <ActorAvatar type="agent" id={task.agent_id} size={28} showPresence />
-        <View className="flex-1 gap-1">
-          <Text className="text-sm text-foreground" numberOfLines={2}>
-            <Text className="font-medium">
-              {getName("agent", task.agent_id)}
-            </Text>
-            <Text className="text-muted-foreground"> · {summary}</Text>
-          </Text>
-          <View className="flex-row items-center gap-2">
-            <StatusBadge task={task} />
-            <Text className="text-xs text-muted-foreground">
-              {timestamp ? timeAgo(timestamp) : ""}
-            </Text>
-          </View>
-        </View>
-      </Pressable>
-      {isActive ? (
-        <CancelButton taskId={task.id} issueId={issueId} />
-      ) : canRetry ? (
-        <RetryButton taskId={task.id} issueId={issueId} />
-      ) : null}
-    </View>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={t("runs.open_transcript", { summary })}
+      onPress={() => router.push(runTranscriptRoute(workspace, issueId, task.id))}
+      className="flex-row items-start gap-3 py-2 active:opacity-60"
+    >
+      {content}
+    </Pressable>
   );
 }
 
@@ -120,46 +117,6 @@ function StatusBadge({ task }: { task: AgentTask }) {
     }
   }
   return <Text className={`text-xs ${cls}`}>{label}</Text>;
-}
-
-function CancelButton({
-  taskId,
-  issueId,
-}: {
-  taskId: string;
-  issueId: string;
-}) {
-  const mutation = useCancelTask(issueId);
-  const { t } = useT("issues");
-
-  const onPress = () => {
-    Alert.alert(
-      t("cancel.title"),
-      t("cancel.message"),
-      [
-        { text: t("cancel.keep_running"), style: "cancel" },
-        {
-          text: t("cancel.cancel_task"),
-          style: "destructive",
-          onPress: () => mutation.mutate(taskId),
-        },
-      ],
-    );
-  };
-
-  return (
-    <Pressable
-      onPress={onPress}
-      disabled={mutation.isPending}
-      className="px-3 py-1.5 rounded-md bg-secondary active:opacity-70"
-      accessibilityRole="button"
-      accessibilityLabel="Cancel task"
-    >
-      <Text className="text-xs font-medium text-foreground">
-        {t("common:actions.cancel")}
-      </Text>
-    </Pressable>
-  );
 }
 
 function RetryButton({

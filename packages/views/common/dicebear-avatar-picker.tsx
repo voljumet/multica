@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useState } from "react";
-import { Check, Dices } from "lucide-react";
+import { Check, Dices } from "@multica/ui/icons";
 import { Button } from "@multica/ui/components/ui/button";
 import {
   Popover,
@@ -15,6 +15,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@multica/ui/components/ui/select";
+import { useT } from "../i18n";
 
 const STYLES = [
   { value: "adventurer-neutral", label: "Adventurer" },
@@ -42,6 +43,7 @@ export function DicebearAvatarPicker({
   onSelect,
   trigger,
 }: DicebearAvatarPickerProps) {
+  const { t } = useT("common");
   const [open, setOpen] = useState(false);
   const [style, setStyle] = useState<StyleValue>("adventurer-neutral");
   const [seed, setSeed] = useState(randomSeed);
@@ -94,7 +96,7 @@ export function DicebearAvatarPicker({
             onClick={() => setSeed(randomSeed())}
           >
             <Dices className="h-3.5 w-3.5" />
-            Roll
+            {t(($) => $.avatar_upload.roll)}
           </Button>
           <Button
             type="button"
@@ -103,7 +105,7 @@ export function DicebearAvatarPicker({
             onClick={handleSelect}
           >
             <Check className="h-3.5 w-3.5" />
-            Use this
+            {t(($) => $.avatar_upload.use_this)}
           </Button>
         </div>
       </PopoverContent>

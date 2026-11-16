@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight } from "@multica/ui/icons";
 import type { IssueTaskUsage, IssueUsageSummary } from "@multica/core/types";
 import { PropRow } from "../../common/prop-row";
 import { useT } from "../../i18n";

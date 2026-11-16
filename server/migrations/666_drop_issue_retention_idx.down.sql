@@ -1,0 +1,3 @@
+-- No-op by design — the retention sweeper this index supported is gone.
+-- Re-add the index only if the feature is deliberately rebuilt and scoped
+-- to the right issues.

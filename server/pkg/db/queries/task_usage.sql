@@ -6,8 +6,9 @@
 -- cost_usd_ticks is the provider's own price for this usage (1e-10 USD), NULL
 -- when it reports none. It is overwritten like the token counters so a
 -- corrected report replaces the previous figure rather than accumulating.
-INSERT INTO task_usage (task_id, provider, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd_ticks, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, sqlc.narg('cost_usd_ticks'), now())
+-- credits_micros follows the same rule for providers that bill in credits.
+INSERT INTO task_usage (task_id, provider, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd_ticks, credits_micros, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, sqlc.narg('cost_usd_ticks'), sqlc.narg('credits_micros'), now())
 ON CONFLICT (task_id, provider, model)
 DO UPDATE SET
     input_tokens = EXCLUDED.input_tokens,
@@ -15,12 +16,52 @@ DO UPDATE SET
     cache_read_tokens = EXCLUDED.cache_read_tokens,
     cache_write_tokens = EXCLUDED.cache_write_tokens,
     cost_usd_ticks = EXCLUDED.cost_usd_ticks,
+    credits_micros = EXCLUDED.credits_micros,
     updated_at = now();
 
 -- name: GetTaskUsage :many
 SELECT * FROM task_usage
 WHERE task_id = $1
 ORDER BY model;
+
+-- name: ListIssueTaskUsage :many
+-- Per-task per-model usage rows for one issue, newest task first. Powers the
+-- per-run breakdown in the issue sidebar's Token usage section.
+-- comment_triggered distinguishes comment-cycle runs from assignment runs;
+-- trigger_comment_id lets the client label the run with the comment's
+-- position in the timeline (numbering is computed client-side from the
+-- loaded comment list so it always matches what the timeline renders).
+--
+-- The model dimension stays on the wire for the same reason the runtime and
+-- dashboard usage rows keep it: cost is priced client-side from a per-model
+-- rate table, and a row that has collapsed two models into one sum can no
+-- longer be priced at all. The execution log sums the rows per task; the usage
+-- panel shows them split.
+SELECT
+    tu.task_id,
+    atq.created_at,
+    (atq.trigger_comment_id IS NOT NULL)::bool AS comment_triggered,
+    atq.trigger_comment_id,
+    tu.provider,
+    tu.model,
+    tu.input_tokens,
+    tu.output_tokens,
+    tu.cache_read_tokens,
+    tu.cache_write_tokens,
+    tu.cost_usd_ticks,
+    tu.credits_micros
+FROM task_usage tu
+JOIN agent_task_queue atq ON atq.id = tu.task_id
+WHERE atq.issue_id = $1
+ORDER BY atq.created_at DESC, tu.model;
+
+-- name: ListTaskUsageByIDs :many
+-- Only called with task IDs selected through an authorized issue scope.
+SELECT task_id, provider, model, input_tokens, output_tokens,
+       cache_read_tokens, cache_write_tokens, cost_usd_ticks, credits_micros
+FROM task_usage
+WHERE task_id = ANY(sqlc.arg(task_ids)::uuid[])
+ORDER BY task_id, model;
 
 -- name: ListAgentTaskUsage :many
 -- Per-(task, provider, model) usage rows for one agent's explicitly requested
@@ -35,7 +76,8 @@ SELECT
     tu.output_tokens,
     tu.cache_read_tokens,
     tu.cache_write_tokens,
-    tu.cost_usd_ticks
+    tu.cost_usd_ticks,
+    tu.credits_micros
 FROM task_usage tu
 JOIN agent_task_queue atq ON atq.id = tu.task_id
 WHERE atq.agent_id = sqlc.arg('agent_id')
@@ -81,30 +123,6 @@ SELECT
     (terminal_runs.terminal_task_count - terminal_runs.metered_task_count)::int AS unreported_task_count
 FROM usage
 CROSS JOIN terminal_runs;
-
--- name: ListIssueTaskUsage :many
--- Per-task per-model usage rows for one issue, newest task first. Powers the
--- per-run breakdown in the issue sidebar's Token usage section.
--- comment_triggered distinguishes comment-cycle runs from assignment runs;
--- trigger_comment_id lets the client label the run with the comment's
--- position in the timeline (numbering is computed client-side from the
--- loaded comment list so it always matches what the timeline renders).
-SELECT
-    tu.task_id,
-    atq.created_at,
-    (atq.trigger_comment_id IS NOT NULL)::bool AS comment_triggered,
-    atq.trigger_comment_id,
-    tu.provider,
-    tu.model,
-    tu.input_tokens,
-    tu.output_tokens,
-    tu.cache_read_tokens,
-    tu.cache_write_tokens,
-    tu.cost_usd_ticks
-FROM task_usage tu
-JOIN agent_task_queue atq ON atq.id = tu.task_id
-WHERE atq.issue_id = $1
-ORDER BY atq.created_at DESC, tu.model;
 
 -- name: ListDashboardUsageDaily :many
 -- Daily per-(date, provider, model) token aggregates for the workspace, served

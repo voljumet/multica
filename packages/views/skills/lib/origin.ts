@@ -7,7 +7,7 @@ import type { Skill, SkillSummary } from "@multica/core/types";
  * `{ type: "manual" }` for them to keep the consumer code uniform.
  */
 export type OriginInfo = {
-  type: "runtime_local" | "clawhub" | "skills_sh" | "github" | "gitlab" | "manual";
+  type: "runtime_local" | "clawhub" | "skills_sh" | "github" | "manual";
   provider?: string;
   runtime_id?: string;
   source_path?: string;
@@ -28,7 +28,6 @@ export function readOrigin(skill: SkillSummary): OriginInfo {
   if (raw?.type === "clawhub") return raw;
   if (raw?.type === "skills_sh") return raw;
   if (raw?.type === "github") return raw;
-  if (raw?.type === "gitlab") return raw;
   return { type: "manual" };
 }
 
@@ -36,18 +35,13 @@ export function readOrigin(skill: SkillSummary): OriginInfo {
  * Whether the skill can be re-downloaded from where it was imported. Only
  * hosted sources qualify: runtime-local copies re-import through the daemon,
  * and manual / archive-uploaded skills have no upstream at all. The server
- * enforces the same rule on `POST /api/skills/:id/refresh`. GitLab is
- * included alongside the other hosted origins — the server resolves it via
- * the workspace's configured GitLab host (see `gitlabConfiguredHost` /
- * `detectImportSource` in skill.go), which is why it isn't validated against
- * a fixed host list in `ORIGIN_SOURCE_HOSTS` below.
+ * enforces the same rule on `POST /api/skills/:id/refresh`.
  */
 export function isRefreshableOrigin(origin: OriginInfo): boolean {
   return (
     (origin.type === "github" ||
       origin.type === "skills_sh" ||
-      origin.type === "clawhub" ||
-      origin.type === "gitlab") &&
+      origin.type === "clawhub") &&
     typeof origin.source_url === "string" &&
     origin.source_url.length > 0
   );

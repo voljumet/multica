@@ -1,4 +1,10 @@
 {
+  "daemon_setup": {
+    "loading": "正在加载连接配置...",
+    "error": "无法加载连接配置。请检查网络，系统会自动重试。",
+    "unknown": "服务端尚未确认连接配置。请联系管理员更新服务端。",
+    "incomplete": "连接配置不完整。请联系管理员配置此服务的公开访问地址。"
+  },
   "avatar_upload": {
     "change": "更换头像",
     "remove": "移除",
@@ -8,7 +14,10 @@
     "upload_image": "上传图片",
     "emoji_label": "表情",
     "more_emojis": "更多表情…",
-    "emoji_loading": "加载中…"
+    "emoji_loading": "加载中…",
+    "generate": "生成头像",
+    "roll": "随机生成",
+    "use_this": "使用此项"
   },
   "avatar_crop": {
     "title": "编辑头像",
@@ -35,6 +44,7 @@
   "cancel": "取消",
   "delete": "删除",
   "confirm": "确认",
+  "more_actions": "更多操作",
   "loading": "加载中...",
   "time": {
     "just_now": "刚刚",

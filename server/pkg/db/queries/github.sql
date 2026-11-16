@@ -194,6 +194,35 @@ LEFT JOIN checks c ON c.pr_id = pr.id
 WHERE ipr.issue_id = sqlc.arg('issue_id')
 ORDER BY pr.pr_created_at DESC;
 
+-- name: ListIssuePullRequestSummaries :many
+-- Every issue -> PR link in the workspace, GitHub and self-hosted providers
+-- together, newest first. Carries only what an issue card or row needs to
+-- render a PR chip (no CI/merge snapshot). Backs the workspace wide "Pull
+-- requests" display option on board / list / table views. Links on issues in
+-- private projects the caller cannot see are left out, as in the issue lists.
+SELECT
+    ipr.issue_id,
+    pr.id, 'github'::text AS provider, pr.repo_owner, pr.repo_name,
+    pr.pr_number, pr.title, pr.state, pr.html_url, pr.pr_created_at
+FROM github_pull_request pr
+JOIN issue_pull_request ipr ON ipr.pull_request_id = pr.id
+JOIN issue i ON i.id = ipr.issue_id
+WHERE pr.workspace_id = sqlc.arg('workspace_id')
+  AND i.workspace_id = sqlc.arg('workspace_id')
+  AND (sqlc.narg('hidden_project_ids')::uuid[] IS NULL OR i.project_id IS NULL OR NOT (i.project_id = ANY(sqlc.narg('hidden_project_ids')::uuid[])))
+UNION ALL
+SELECT
+    ipr.issue_id,
+    pr.id, pr.provider, pr.repo_owner, pr.repo_name,
+    pr.pr_number, pr.title, pr.state, pr.html_url, pr.pr_created_at
+FROM vcs_pull_request pr
+JOIN issue_vcs_pull_request ipr ON ipr.pull_request_id = pr.id
+JOIN issue i ON i.id = ipr.issue_id
+WHERE pr.workspace_id = sqlc.arg('workspace_id')
+  AND i.workspace_id = sqlc.arg('workspace_id')
+  AND (sqlc.narg('hidden_project_ids')::uuid[] IS NULL OR i.project_id IS NULL OR NOT (i.project_id = ANY(sqlc.narg('hidden_project_ids')::uuid[])))
+ORDER BY pr_created_at DESC;
+
 -- name: GetIssueReviewHeadSha :one
 -- Returns the head SHA of the commit currently "under review" for an issue:
 -- the most-recently-updated linked PR that still has an open/draft state and a
@@ -232,25 +261,16 @@ WHERE pull_request_id = $1;
 
 -- name: LinkIssueToPullRequest :execrows
 -- Automatic link from a PR title, branch, or closing keyword. Returns 1 only
--- when the link is new, so the webhook evaluates auto-complete on the link
--- event and not on every redelivery. An existing link (automatic or manual) is
--- left untouched; close_intent is set by SyncPullRequestCloseIntent.
+-- when the link is new, so the webhook evaluates the merge automation on the
+-- link event and not on every redelivery. An existing link (automatic or
+-- manual) is left untouched. close_intent is no longer read or written
+-- (MUL-7726).
 INSERT INTO issue_pull_request (
     issue_id, pull_request_id, linked_by_type, linked_by_id
 ) VALUES (
     $1, $2, 'system', NULL
 )
 ON CONFLICT (issue_id, pull_request_id) DO NOTHING;
-
--- name: SyncPullRequestCloseIntent :exec
--- Sets close_intent on every link of the PR, automatic or manual, to whether
--- the PR text closes that issue with a keyword ("Closes MUL-1" in its title or
--- body), so a keyword removed before the merge stops counting. The webhook
--- calls it until the PR's merge/close event, which fixes the decision.
-UPDATE issue_pull_request
-SET close_intent = (issue_id = ANY(sqlc.arg('closing_issue_ids')::uuid[]))
-WHERE pull_request_id = sqlc.arg('pull_request_id')
-  AND close_intent <> (issue_id = ANY(sqlc.arg('closing_issue_ids')::uuid[]));
 
 -- name: LinkIssueToPullRequestManually :execrows
 -- A member linked this PR by hand. Marking an existing automatic link as

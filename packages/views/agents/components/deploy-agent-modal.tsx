@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Send } from "lucide-react";
+import { Send } from "@multica/ui/icons";
 import { toast } from "sonner";
 import { useQuery } from "@tanstack/react-query";
 import type { Agent } from "@multica/core/types";
@@ -25,6 +25,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@multica/ui/components/ui/select";
+import { useT } from "../../i18n";
 
 interface DeployAgentModalProps {
   agent: Agent;
@@ -39,6 +40,7 @@ export function DeployAgentModal({
   open,
   onOpenChange,
 }: DeployAgentModalProps) {
+  const { t } = useT("agents");
   const [targetSlug, setTargetSlug] = useState("");
   const [name, setName] = useState(agent.name);
 
@@ -57,11 +59,11 @@ export function DeployAgentModal({
       },
       {
         onSuccess: () => {
-          toast.success(`Agent deployed to ${targetSlug}`);
+          toast.success(t(($) => $.deploy_modal.toast_success, { slug: targetSlug }));
           onOpenChange(false);
         },
-        onError: (err) => {
-          toast.error(err instanceof Error ? err.message : "Failed to deploy agent");
+        onError: () => {
+          toast.error(t(($) => $.deploy_modal.toast_error));
         },
       },
     );
@@ -71,18 +73,15 @@ export function DeployAgentModal({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Deploy agent to workspace</DialogTitle>
-          <DialogDescription>
-            Copies this agent&apos;s configuration and skills to another workspace.
-            Secrets are never copied. The target workspace&apos;s runner is used automatically.
-          </DialogDescription>
+          <DialogTitle>{t(($) => $.deploy_modal.title)}</DialogTitle>
+          <DialogDescription>{t(($) => $.deploy_modal.description)}</DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-4 py-2">
           <div className="flex flex-col gap-1.5">
-            <Label>Target workspace</Label>
+            <Label>{t(($) => $.deploy_modal.target_workspace_label)}</Label>
             <Select value={targetSlug} onValueChange={(v) => setTargetSlug(v ?? "")} items={otherWorkspaces.map((w) => ({ label: w.name, value: w.slug }))}>
               <SelectTrigger>
-                <SelectValue placeholder="Select a workspace…" />
+                <SelectValue placeholder={t(($) => $.deploy_modal.target_workspace_placeholder)} />
               </SelectTrigger>
               <SelectContent>
                 {otherWorkspaces.map((w) => (
@@ -94,7 +93,7 @@ export function DeployAgentModal({
             </Select>
           </div>
           <div className="flex flex-col gap-1.5">
-            <Label>Agent name</Label>
+            <Label>{t(($) => $.deploy_modal.name_label)}</Label>
             <Input
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -104,11 +103,11 @@ export function DeployAgentModal({
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>
-            Cancel
+            {t(($) => $.deploy_modal.cancel)}
           </Button>
           <Button onClick={handleDeploy} disabled={!targetSlug || copyAgent.isPending}>
             <Send className="h-4 w-4" />
-            {copyAgent.isPending ? "Deploying…" : "Deploy"}
+            {copyAgent.isPending ? t(($) => $.deploy_modal.deploying) : t(($) => $.deploy_modal.deploy)}
           </Button>
         </DialogFooter>
       </DialogContent>

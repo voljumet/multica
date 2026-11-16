@@ -905,7 +905,7 @@ func TestRegisterRuntimesForWorkspaceBatch_DoesNotMutateSharedPayload(t *testing
 		Visibility: "workspace", Enabled: true,
 	}}
 
-	builtins := []map[string]any{
+	builtins := []map[string]string{
 		{"name": "Claude Code", "type": "claude", "version": "9.9.9", "status": "online"},
 	}
 	if _, _, err := d.registerRuntimesForWorkspaceBatchLocked(context.Background(), "ws-1", builtins); err != nil {

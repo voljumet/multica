@@ -742,7 +742,7 @@ func TestConcurrentRegisters_SameWorkspaceSerializedSoRecordMatchesServer(t *tes
 
 	// Make every register linger, so unserialized sends would overlap.
 	fx.setRegisterDelay(30 * time.Millisecond)
-	payloads := [][]map[string]any{
+	payloads := [][]map[string]string{
 		{{"name": "Codex", "type": "codex", "version": "1.0.0", "status": "online"}},
 		{{"name": "Codex", "type": "codex", "version": "2.0.0", "status": "online"}},
 	}
@@ -801,7 +801,7 @@ func TestRefreshAgentVersions_RevisitsWorkspaceRegisteredByAnOlderConcurrentRoun
 	// A register that probed BEFORE the upgrade lands now, exactly as the
 	// production entry points would send it: the server holds 9.9.9 for ws-2
 	// again, and the daemon records what that call carried.
-	stale := []map[string]any{{"name": "Codex", "type": "codex", "version": "9.9.9", "status": "online"}}
+	stale := []map[string]string{{"name": "Codex", "type": "codex", "version": "9.9.9", "status": "online"}}
 	resp, err := d.registerBuiltinRuntimesForWorkspaceLocked(context.Background(), "ws-2", stale)
 	if err != nil {
 		t.Fatalf("late register: %v", err)
@@ -1114,7 +1114,7 @@ func TestDemoteBelowMinimumRuntimes_LateRegisterResponseCannotReviveTheProvider(
 	// A register sent while codex was still acceptable. Its response is held
 	// here and applied after the demotion, which is what "in flight across the
 	// verdict" means for a deterministic test.
-	inFlight := []map[string]any{{"name": "Codex", "type": "codex", "version": "9.9.9", "status": "online"}}
+	inFlight := []map[string]string{{"name": "Codex", "type": "codex", "version": "9.9.9", "status": "online"}}
 	staleResp, err := d.registerBuiltinRuntimesForWorkspaceLocked(context.Background(), "ws-1", inFlight)
 	if err != nil {
 		t.Fatalf("in-flight register: %v", err)
@@ -1169,7 +1169,7 @@ func TestDemoteBelowMinimumRuntimes_LateAuthoritativeResponseCannotReviveTheProv
 	fx := newVersionRefreshFixture(t)
 	d := fx.daemon
 
-	inFlight := []map[string]any{{"name": "Codex", "type": "codex", "version": "9.9.9", "status": "online"}}
+	inFlight := []map[string]string{{"name": "Codex", "type": "codex", "version": "9.9.9", "status": "online"}}
 	staleResp, err := d.registerBuiltinRuntimesForWorkspaceLocked(context.Background(), "ws-1", inFlight)
 	if err != nil {
 		t.Fatalf("in-flight register: %v", err)

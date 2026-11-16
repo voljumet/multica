@@ -27,6 +27,11 @@
  * Attachments outside the sequence (an in-flight upload in a composer, a file
  * in a surface with no provider) are not an error: `openAt` reports false and
  * the caller falls back to its own single-file preview.
+ *
+ * A surface that knows more about its files than the sequence does (the issue
+ * page: which comment a file came from, its earlier versions) supplies
+ * `describeItem`, and `onOpenOverview` for a grid of everything (MUL-7649).
+ * The viewer stays generic — it only renders the slots it is handed.
  */
 
 import {
@@ -49,6 +54,8 @@ import { useT } from "../i18n";
 import {
   AttachmentPreviewModal,
   PreviewImagePrefetch,
+  type PreviewCopyLinkAction,
+  type PreviewLocateAction,
   type PreviewSource,
 } from "./attachment-preview-modal";
 import { canOpenPreview, getPreviewKind } from "./utils/preview";
@@ -65,6 +72,34 @@ export function collectPreviewSequence(
   );
 }
 
+/**
+ * What the host surface adds to the viewer for the file on screen. Every
+ * field is optional; the viewer renders the matching control only when set.
+ */
+export interface PreviewItemDetails {
+  /** Rendered after the file name, e.g. a version switcher. */
+  titleAccessory?: ReactNode;
+  /** Body of the info panel, toggled with the top-bar button or `I`. */
+  info?: ReactNode;
+  /** Take the reader to where the file was posted. The viewer closes first. */
+  locate?: PreviewLocateAction;
+  /** Copy a link to the file. Unlike `locate`, the viewer stays open. */
+  copyLink?: PreviewCopyLinkAction;
+}
+
+/** Handed to `describeItem` so its controls can move within the session. */
+export interface PreviewSequenceControls {
+  /** The frozen sequence this session pages through. */
+  items: ReadonlyArray<ImageSequenceItem>;
+  /** Move to `key`; false when it is not part of this session. */
+  goTo: (key: string) => boolean;
+  /**
+   * Close the viewer. For controls in the info panel that take the reader
+   * elsewhere on the page, which the viewer would otherwise cover.
+   */
+  close: () => void;
+}
+
 interface PreviewSequenceApi {
   /**
    * Open the shared viewer at `key` — the attachment id, or the URL as written
@@ -73,7 +108,16 @@ interface PreviewSequenceApi {
    * Returns false when no provider is mounted or the key is not part of this
    * surface's sequence, so callers can fall back to a single-file preview.
    */
-  openAt: (key: string) => boolean;
+  openAt: (key: string, options?: OpenAtOptions) => boolean;
+}
+
+export interface OpenAtOptions {
+  /**
+   * The reader asked for this exact file (a link that names it), so a load
+   * failure must not quietly show them a different one: stay on it and say
+   * it failed, instead of skipping to the next loadable image.
+   */
+  stayOnError?: boolean;
 }
 
 const NO_SEQUENCE: PreviewSequenceApi = { openAt: () => false };
@@ -112,13 +156,35 @@ interface Session {
   /** Snapshot taken at open time — see the freeze note in the file header. */
   items: ImageSequenceItem[];
   index: number;
+  /** The file opened with `stayOnError`; a load failure keeps it on screen. */
+  pinnedKey?: string;
 }
 
 export function PreviewSequenceProvider({
   items,
+  describeItem,
+  onOpenOverview,
+  onOpened,
+  onClosed,
   children,
 }: {
   items: ReadonlyArray<ImageSequenceItem>;
+  describeItem?: (
+    item: ImageSequenceItem,
+    controls: PreviewSequenceControls,
+  ) => PreviewItemDetails | undefined;
+  /**
+   * Show every file at once. The viewer closes and hands over the key it was
+   * showing, so the overview can offer a way back to it.
+   */
+  onOpenOverview?: (currentKey: string) => void;
+  /**
+   * `openAt` opened the viewer. Called synchronously, inside `openAt`, so a
+   * host can tell a handoff into the viewer from the reader leaving.
+   */
+  onOpened?: () => void;
+  /** The viewer finished closing, by any means. */
+  onClosed?: () => void;
   children: ReactNode;
 }) {
   const { t } = useT("editor");
@@ -126,9 +192,14 @@ export function PreviewSequenceProvider({
   // context value (and re-render every image) on every incoming message.
   const itemsRef = useRef(items);
   itemsRef.current = items;
+  const onOpenedRef = useRef(onOpened);
+  onOpenedRef.current = onOpened;
 
   const [session, setSession] = useState<Session | null>(null);
   const [open, setOpen] = useState(false);
+  // Outlives a session: a reader who wants the info panel wants it on the
+  // next file they open too.
+  const [infoOpen, setInfoOpen] = useState(false);
   // Images that failed to load this session. Kept out of navigation so a
   // deleted image can't trap the reader on a broken frame, and so the
   // auto-skip below can't bounce between two dead images forever. The ref is
@@ -142,15 +213,20 @@ export function PreviewSequenceProvider({
 
   const api = useMemo<PreviewSequenceApi>(
     () => ({
-      openAt: (key: string) => {
+      openAt: (key: string, options?: OpenAtOptions) => {
         const snapshot = [...itemsRef.current];
         const index = indexOfImageKey(snapshot, key);
         if (index < 0) return false;
         directionRef.current = 1;
         brokenRef.current = new Set();
         setBroken(brokenRef.current);
-        setSession({ items: snapshot, index });
+        setSession({
+          items: snapshot,
+          index,
+          pinnedKey: options?.stayOnError ? key : undefined,
+        });
         setOpen(true);
+        onOpenedRef.current?.();
         return true;
       },
     }),
@@ -189,6 +265,9 @@ export function PreviewSequenceProvider({
 
     brokenRef.current = new Set(brokenRef.current).add(failed.key);
     setBroken(brokenRef.current);
+    // The file the reader asked for by name: stay and show the failure on the
+    // stage rather than swapping in a different image.
+    if (failed.key === session.pinnedKey) return;
     toast.error(t(($) => $.image.unavailable));
 
     const forward = directionRef.current;
@@ -204,14 +283,64 @@ export function PreviewSequenceProvider({
   const prevIndex = session ? step(session, session.index, -1, broken) : -1;
   const nextIndex = session ? step(session, session.index, 1, broken) : -1;
 
+  const goTo = useCallback(
+    (key: string) => {
+      if (!session) return false;
+      const index = indexOfImageKey(session.items, key);
+      if (index < 0) return false;
+      if (index !== session.index) {
+        directionRef.current = index > session.index ? 1 : -1;
+        setSession({ ...session, index });
+      }
+      return true;
+    },
+    [session],
+  );
+
+  const details =
+    session && current && describeItem
+      ? describeItem(current, { items: session.items, goTo, close: () => setOpen(false) })
+      : undefined;
+  const locate = details?.locate;
+
   const modal =
     session && current ? (
       <AttachmentPreviewModal
         source={toPreviewSource(current)}
         open={open}
         onClose={() => setOpen(false)}
-        onExitComplete={() => setSession(null)}
+        onExitComplete={() => {
+          setSession(null);
+          onClosed?.();
+        }}
         onImageError={handleImageError}
+        imageFailed={current.key === session.pinnedKey && broken.has(current.key)}
+        titleAccessory={details?.titleAccessory}
+        info={
+          details?.info
+            ? { content: details.info, open: infoOpen, onToggle: () => setInfoOpen((v) => !v) }
+            : undefined
+        }
+        locate={
+          locate
+            ? {
+                label: locate.label,
+                onSelect: () => {
+                  setOpen(false);
+                  locate.onSelect();
+                },
+              }
+            : undefined
+        }
+        copyLink={details?.copyLink}
+        onOpenOverview={
+          onOpenOverview
+            ? () => {
+                setOpen(false);
+                onOpenOverview(current.key);
+              }
+            : undefined
+        }
         sequence={
           session.items.length > 1
             ? {
