@@ -1,4 +1,4 @@
-CREATE TABLE device_push_tokens (
+CREATE TABLE IF NOT EXISTS device_push_tokens (
     id         UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id    UUID        NOT NULL,
     token      TEXT        NOT NULL,
