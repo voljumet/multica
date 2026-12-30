@@ -110,7 +110,8 @@ func NewOutboundReplier(cfg OutboundReplierConfig) *OutboundReplier {
 func (r *OutboundReplier) Reply(ctx context.Context, inst engine.ResolvedInstallation, msg channel.InboundMessage, res engine.Result) {
 	// These notices may refer to recovered pending input. The live callback can
 	// belong to another generation, so use only its stable conversation route.
-	if res.Outcome == engine.OutcomeAgentOffline || res.Outcome == engine.OutcomeAgentArchived {
+	switch res.Outcome {
+	case engine.OutcomeAgentOffline, engine.OutcomeAgentArchived, engine.OutcomeNeedsVerification:
 		msg = channel.InboundMessage{Source: msg.Source}
 		if msg.Source.ChatType == channel.ChatTypeGroup {
 			msg.Source.SenderID = ""
@@ -127,6 +128,11 @@ func (r *OutboundReplier) Reply(ctx context.Context, inst engine.ResolvedInstall
 			r.logger.WarnContext(ctx, "dingtalk replier: offline notice failed",
 				"installation_id", util.UUIDToString(inst.ID), "error", err)
 		}
+	case engine.OutcomeNeedsVerification:
+		if err := r.post(ctx, inst, msg, engine.VerificationNoticeEnglish(res)); err != nil {
+			r.logger.WarnContext(ctx, "dingtalk replier: verification notice failed",
+				"installation_id", util.UUIDToString(inst.ID), "error", err)
+		}
 	case engine.OutcomeAgentArchived:
 		if err := r.post(ctx, inst, msg, agentArchivedText); err != nil {
 			r.logger.WarnContext(ctx, "dingtalk replier: archived notice failed",
@@ -140,6 +146,11 @@ func (r *OutboundReplier) Reply(ctx context.Context, inst engine.ResolvedInstall
 	case engine.OutcomeChatStarted:
 		if err := r.post(ctx, inst, msg, chatStartedText); err != nil {
 			r.logger.WarnContext(ctx, "dingtalk replier: new-chat confirmation failed", "installation_id", util.UUIDToString(inst.ID), "error", err)
+		}
+	case engine.OutcomeHelp:
+		if err := r.post(ctx, inst, msg, engine.HelpTextEnglish); err != nil {
+			r.logger.WarnContext(ctx, "dingtalk replier: help reply failed",
+				"installation_id", util.UUIDToString(inst.ID), "error", err)
 		}
 	case engine.OutcomeIssueUsage:
 		text := issueUsageText

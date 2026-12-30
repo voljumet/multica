@@ -27,6 +27,7 @@ import {
 import { useMessagingChannels } from "./use-messaging-channels";
 import { LarkChannelAuthorization } from "./lark-channel-authorization";
 import { WecomChannelAuthorization } from "./wecom-channel-authorization";
+import { WeixinChannelAuthorization } from "./weixin-channel-authorization";
 
 export function ChannelConnectDialog({
   agents,
@@ -105,6 +106,10 @@ function ChannelConnectSteps({
     setChannel(id);
     setAuthorizing(true);
   };
+  const openGuide = () =>
+    openExternal(
+      `https://multica.ai/docs${docsLocalePrefix(i18n.language)}/${channel}-bot-integration`,
+    );
   const scanWecom =
     channel === "wecom" &&
     queries.wecom.data?.scan_install_supported === true &&
@@ -163,9 +168,10 @@ function ChannelConnectSteps({
               aria-label={t(($) => $.channels.platform_label)}
             >
               <Label>{t(($) => $.channels.platform_label)}</Label>
-              {CHANNEL_INTEGRATIONS.filter(
-                (id) => queries[id].data?.configured || isAdmin,
-              )
+              {CHANNEL_INTEGRATIONS.filter((id) => {
+                if (id === "wecom") return available(id) || (isAdmin && queries.wecom.isError);
+                return queries[id].data?.configured || isAdmin;
+              })
                 .filter((id) => !connected(id))
                 .map((id) => {
                   const permitted = !!agent && canManage(id, agent);
@@ -224,17 +230,11 @@ function ChannelConnectSteps({
         </>
       ) : (
         <>
-          <Button
-            variant="link"
-            className="w-fit p-0"
-            onClick={() =>
-              openExternal(
-                `https://multica.ai/docs${docsLocalePrefix(i18n.language)}/${channel === "lark" ? "lark" : channel}-bot-integration`,
-              )
-            }
-          >
-            {t(($) => $.channels.setup_guide)}
-          </Button>
+          {channel === "weixin" ? null : (
+            <Button variant="link" className="w-fit p-0" onClick={openGuide}>
+              {t(($) => $.channels.setup_guide)}
+            </Button>
+          )}
           {channel === "wecom" && queries.wecom.data?.scan_install_supported ? (
             <div className="space-y-1.5">
               <Label htmlFor="channel-method">
@@ -268,6 +268,14 @@ function ChannelConnectSteps({
               region="feishu"
               onClose={onClose}
             />
+          ) : channel === "weixin" ? (
+            // The QR is the whole step, so its guide moves below it.
+            <WeixinChannelAuthorization
+              wsId={wsId}
+              agentId={agent.id}
+              onOpenGuide={openGuide}
+              onClose={onClose}
+            />
           ) : scanWecom ? (
             <WecomChannelAuthorization
               wsId={wsId}
@@ -296,7 +304,7 @@ function ChannelCredentials({
   onClose,
   onBusyChange,
 }: {
-  channel: Exclude<ChannelIntegration, "lark">;
+  channel: Exclude<ChannelIntegration, "lark" | "weixin">;
   wsId: string;
   agentId: string;
   onClose: () => void;

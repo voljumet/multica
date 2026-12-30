@@ -121,10 +121,18 @@ function SectionHeader({
         color={catalog.colorOf(status)}
         size={14}
       />
-      <Text className="flex-1 text-xs uppercase tracking-wider text-muted-foreground font-medium">
+      <Text
+        className="flex-1 text-xs uppercase tracking-wider text-muted-foreground font-medium shrink"
+        numberOfLines={1}
+      >
         {catalog.labelOf(status)}
       </Text>
-      <Text className="text-xs text-muted-foreground/60 mr-1">{count}</Text>
+      <Text
+        className="text-xs text-muted-foreground/60 mr-1 shrink-0"
+        numberOfLines={1}
+      >
+        {count}
+      </Text>
       <ExpoImage
         source="sf:chevron.right"
         tintColor={t.mutedForeground}

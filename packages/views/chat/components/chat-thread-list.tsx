@@ -3,27 +3,33 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  AlarmClock,
   Archive,
   ArchiveRestore,
   ChevronLeft,
   ChevronRight,
   Clock,
   Link2,
-  Loader2,
+  Monitor,
   Pencil,
-  Pin,
-  PinOff,
   Square,
   Trash2,
 } from "@multica/ui/icons";
+import { PinToggleIcon } from "@multica/ui/components/common/toggle-icons";
 import { cn } from "@multica/ui/lib/utils";
+import { Spinner } from "@multica/ui/components/ui/spinner";
 import { copyText } from "@multica/ui/lib/clipboard";
 import { toast } from "sonner";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { paths, useWorkspaceSlug } from "@multica/core/paths";
 import { useWorkspacePresenceMap } from "@multica/core/agents";
 import { api } from "@multica/core/api";
-import { pendingChatTasksOptions, chatKeys, sortChatSessions } from "@multica/core/chat/queries";
+import {
+  pendingChatTasksOptions,
+  chatKeys,
+  myChatWakeupsOptions,
+  sortChatSessions,
+} from "@multica/core/chat/queries";
 import {
   useDeleteChatSession,
   useSetChatSessionArchived,
@@ -45,6 +51,9 @@ import { resolveClickIntent, useOptionalNavigation } from "../../navigation";
 import { createLogger } from "@multica/core/logger";
 import { removeChatMessageFromCaches } from "@multica/core/realtime";
 import { useLocale, useT } from "../../i18n";
+import { useAppShell } from "../../layout/app-shell-context";
+import { V1_UNREAD_BADGE_CLASS } from "../../layout/rail-styles";
+import { resolveChatFailureMeta } from "../lib/chat-failure";
 import { SessionHistoryList } from "./session-history-list";
 import { SessionRenameInput } from "./session-rename-input";
 
@@ -74,11 +83,11 @@ function toPreview(content: string): string {
 
 /**
  * IM-style conversation list: each row is agent avatar + session title + agent
- * name + last-message preview + time, with a red unread *count* badge. An
+ * name + last-message preview + time, with an unread *count* badge. An
  * in-flight agent shows a "typing…" indicator; a failed last reply shows a
  * destructive hint. Rows are rendered in the server's order (most-recent
- * activity first). Renaming lives in the conversation header's ⋯ menu, not
- * here.
+ * activity first). A row can be renamed from its ⋯/right-click menu or by
+ * double-clicking its title.
  *
  * Two views, toggled locally: the default "history" view lists active chats and
  * hovering a row reveals pin + archive (or stop, while running) — archiving is
@@ -91,21 +100,31 @@ function toPreview(content: string): string {
 export function ChatThreadList({
   sessions,
   agents,
+  agentsLoading,
   activeSessionId,
   onSelectSession,
   onArchive,
+  onPrefetchSession,
+  scrollRestoration = false,
 }: {
   sessions: ChatSession[];
   agents: Agent[];
+  agentsLoading?: boolean;
   activeSessionId: string | null;
   onSelectSession: (session: ChatSession) => void;
   // Archiving is owned by the parent so the selection advance stays layout-
   // aware (desktop advances to the next chat; mobile drops back to the list)
   // and routes through the shared controller — see ChatPage.handleArchive.
   onArchive: (session: ChatSession) => void;
+  /** Warm a session's messages and context on pointer hover or keyboard focus. */
+  onPrefetchSession?: (sessionId: string) => void;
+  /** Restore the history view's scroll position for this route (see `SessionHistoryList`). */
+  scrollRestoration?: boolean;
 }) {
   const { t } = useT("chat");
+  const { t: tCommon } = useT("common");
   const { t: tLayout } = useT("layout");
+  const v1Enabled = useAppShell()?.v1Enabled ?? false;
   const locale = useLocale();
   const wsId = useWorkspaceId();
   // Null-safe slug (not useWorkspacePaths, which throws): the list renders in
@@ -118,6 +137,7 @@ export function ChatThreadList({
   // modifier-click affordance stays off (desktop keeps selection anyway).
   const navigation = useOptionalNavigation();
   const openInNewTab = navigation?.openInNewTab;
+  const openInDesktop = navigation?.openInDesktop;
   const getShareableUrl = navigation?.getShareableUrl;
   const agentById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
 
@@ -160,6 +180,11 @@ export function ChatThreadList({
   const queryClient = useQueryClient();
 
   const { data: pending } = useQuery(pendingChatTasksOptions(wsId));
+  const { data: myWakeups } = useQuery(myChatWakeupsOptions(wsId));
+  const waitingSessionIds = useMemo(
+    () => new Set((myWakeups ?? []).filter((w) => w.status === "active").map((w) => w.chat_session_id)),
+    [myWakeups],
+  );
   const pendingTaskBySessionId = useMemo(
     () => new Map((pending?.tasks ?? []).map((task) => [task.chat_session_id, task])),
     [pending],
@@ -247,11 +272,7 @@ export function ChatThreadList({
       : [
           {
             key: "pin",
-            icon: session.pinned ? (
-              <PinOff className="size-3.5" />
-            ) : (
-              <Pin className="size-3.5 -rotate-45" />
-            ),
+            icon: <PinToggleIcon pinned={Boolean(session.pinned)} className="size-3.5" />,
             label: session.pinned
               ? t(($) => $.list.unpin)
               : t(($) => $.list.pin),
@@ -297,6 +318,16 @@ export function ChatThreadList({
                   if (ok) toast.success(tLayout(($) => $.rail.link_copied));
                 });
               },
+            },
+          ]
+        : []),
+      ...(href && openInDesktop
+        ? [
+            {
+              key: "open-in-desktop",
+              icon: <Monitor className="size-3.5" />,
+              label: tCommon(($) => $.navigation.open_in_desktop),
+              onSelect: () => openInDesktop(href),
             },
           ]
         : []),
@@ -346,13 +377,44 @@ export function ChatThreadList({
       );
     } else if (isRunning) {
       previewNode = (
-        <span className="flex min-w-0 items-center gap-1.5 text-emerald-500">
-          <Loader2 className="size-3 shrink-0 animate-spin" />
+        <span className="flex min-w-0 items-center gap-1.5 text-success">
+          <Spinner aria-hidden className="size-3" />
           <span className="truncate">{t(($) => $.list.typing)}</span>
         </span>
       );
     } else if (last?.failure_reason) {
-      previewNode = <span className="block truncate text-destructive">{t(($) => $.list.failed)}</span>;
+      const failureMeta = resolveChatFailureMeta(last.failure_reason);
+      if (failureMeta.category === "stopped") {
+        previewNode = (
+          <span className="block truncate italic text-muted-foreground">
+            {t(($) => $.list.stopped)}
+          </span>
+        );
+      } else {
+        const isGeneric =
+          failureMeta.copyKey === "fallback" || failureMeta.copyKey === "agent_error";
+        const previewText = isGeneric
+          ? t(($) => $.list.failed)
+          : t(($) => $.list.failed_reason, {
+              reason: t(($) => $.message_list.failure_title[failureMeta.copyKey]),
+            });
+        previewNode = (
+          <span
+            className={cn(
+              "block truncate",
+              failureMeta.category === "action" ? "text-warning" : "text-destructive",
+            )}
+          >
+            {previewText}
+          </span>
+        );
+      }
+    } else if (last?.message_kind === "wakeup" || last?.message_kind === "project_checkin") {
+      previewNode = (
+        <span className="block truncate italic text-muted-foreground">
+          {t(($) => $.list.wakeup_preview)}
+        </span>
+      );
     } else if (last?.message_kind === "no_response") {
       // A no_response turn stores a non-empty English fallback as its content,
       // so the preview is never blank even on older clients; new clients show a
@@ -379,8 +441,15 @@ export function ChatThreadList({
     return (
       <div
         key={session.id}
+        data-chat-thread-row={session.id}
         aria-current={isCurrent ? "true" : undefined}
         tabIndex={0}
+        onPointerEnter={() => {
+          if (!isConfirmingAction) onPrefetchSession?.(session.id);
+        }}
+        onFocus={() => {
+          if (!isConfirmingAction) onPrefetchSession?.(session.id);
+        }}
         onClick={(e) => {
           if (isConfirmingAction || isRenaming || e.defaultPrevented) return;
           // Plain click keeps the master-detail selection. On web, a modifier
@@ -398,7 +467,7 @@ export function ChatThreadList({
             window.open(
               getShareableUrl(href),
               "_blank",
-              "noopener,noreferrer",
+              "noopener",
             );
             return;
           }
@@ -410,7 +479,7 @@ export function ChatThreadList({
           const href = sessionHref(session.id);
           if (!href || !getShareableUrl) return;
           e.preventDefault();
-          window.open(getShareableUrl(href), "_blank", "noopener,noreferrer");
+          window.open(getShareableUrl(href), "_blank", "noopener");
         }}
         onKeyDown={(e) => {
           if (isConfirmingAction || isRenaming) return;
@@ -441,9 +510,16 @@ export function ChatThreadList({
           {/* Line 1: name + time (time stays put; hover actions overlay below) */}
           <div className="flex items-center gap-1.5">
             {session.pinned && (
-              <Pin
+              <PinToggleIcon
+                pinned
                 aria-label={t(($) => $.list.pinned)}
-                className="size-3 shrink-0 -rotate-45 fill-current text-muted-foreground"
+                className="size-3 shrink-0 text-muted-foreground"
+              />
+            )}
+            {waitingSessionIds.has(session.id) && (
+              <AlarmClock
+                aria-label={t(($) => $.list.wakeup_active)}
+                className="size-3 shrink-0 text-brand"
               />
             )}
             {isRenaming ? (
@@ -455,7 +531,22 @@ export function ChatThreadList({
                 />
               </div>
             ) : (
-              <span className={cn("min-w-0 flex-1 truncate text-body", unread > 0 ? "font-semibold text-foreground" : "font-medium")}>
+              <span
+                // Archived chats keep the menu's "rename" entry hidden (see
+                // menuActionsFor), so the double-click shortcut stays off too.
+                // The two clicks that precede dblclick still select the row;
+                // stopPropagation here only keeps the dblclick itself local.
+                onDoubleClick={
+                  view === "archived" || isConfirmingAction
+                    ? undefined
+                    : (e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setRenamingId(session.id);
+                      }
+                }
+                className={cn("min-w-0 flex-1 truncate text-body", unread > 0 ? "font-semibold text-foreground" : "font-medium")}
+              >
                 {titleText}
               </span>
             )}
@@ -463,7 +554,7 @@ export function ChatThreadList({
           </div>
 
           {/* Line 2: preview + unread badge, or an inline confirm prompt */}
-          <div className="mt-0.5 flex items-center gap-2">
+          <div className="mt-0.5 flex min-h-4 items-center gap-2">
             {isConfirmingDelete ? (
                 <ConfirmRow
                   label={t(($) => $.session_history.delete_dialog.title)}
@@ -503,14 +594,18 @@ export function ChatThreadList({
                         </span>
                       </>
                     )}
-                    <div className="min-w-0 flex-1 overflow-hidden">{previewNode}</div>
+                    <div className="min-w-0 flex-1 overflow-hidden">{agentsLoading && !agent ? null : previewNode}</div>
                   </div>
                   {unread > 0 && (
                     <span
                       aria-label={t(($) => $.session_history.row_subtitle.new_reply)}
-                      // Softer, warmer red than the vivid `destructive` token —
-                      // an IM unread badge, not an error.
-                      className="inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-[oklch(0.62_0.14_18)] px-1 text-micro font-semibold text-white"
+                      className={
+                        v1Enabled
+                          ? V1_UNREAD_BADGE_CLASS
+                          : // Softer, warmer red than the vivid `destructive` token —
+                            // an IM unread badge, not an error.
+                            "inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-[oklch(0.62_0.14_18)] px-1 text-micro font-semibold text-white"
+                      }
                     >
                       {unread > 99 ? "99+" : unread}
                     </span>
@@ -585,7 +680,12 @@ export function ChatThreadList({
           </span>
         </button>
         <div className="min-h-0 flex-1">
-          <SessionHistoryList sessions={archivedSessions} renderRow={renderRow} />
+          <SessionHistoryList
+            key="archived"
+            sessions={archivedSessions}
+            renderRow={renderRow}
+            animateExit
+          />
         </div>
         {rowContextMenu}
       </div>
@@ -622,9 +722,12 @@ export function ChatThreadList({
   return (
     <>
       <SessionHistoryList
+        key="history"
         sessions={historySessions}
         renderRow={renderRow}
         footer={archivedEntry}
+        animateExit
+        scrollRestoration={scrollRestoration}
       />
       {rowContextMenu}
     </>

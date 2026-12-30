@@ -84,9 +84,12 @@ export default function IssuesFilterRoute() {
           <Pressable
             onPress={onClearFilters}
             hitSlop={8}
-            className="px-2 py-1 active:opacity-60"
+            className="shrink-0 px-2 py-1 active:opacity-60"
           >
-            <Text className="text-sm text-primary font-medium">
+            <Text
+              className="text-sm text-primary font-medium"
+              numberOfLines={1}
+            >
               {t("filters.clear")}
             </Text>
           </Pressable>

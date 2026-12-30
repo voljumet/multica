@@ -34,8 +34,8 @@ ttl = "2h"
 	if got := strings.Join(cfg.Names(), ","); got != "web,worker" {
 		t.Fatalf("Names = %s", got)
 	}
-	if got := expandPort(web.URL, 41000); got != "http://localhost:41000" {
-		t.Fatalf("expandPort = %s", got)
+	if got := expandVars(web.URL, 41000, DefaultHost); got != "http://localhost:41000" {
+		t.Fatalf("expandVars = %s", got)
 	}
 }
 
@@ -109,8 +109,8 @@ func TestRepositoryConfigParses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseConfig: %v", err)
 	}
-	if got := strings.Join(cfg.Names(), ","); got != "desktop,web" {
-		t.Fatalf("declared = %s, want desktop and web", got)
+	if got := strings.Join(cfg.Names(), ","); got != "desktop,storybook,web" {
+		t.Fatalf("declared = %s, want desktop, storybook and web", got)
 	}
 	// Desktop has nothing to open, but still waits for its app to be up.
 	if desktop := cfg.Environments["desktop"]; desktop.URL != "" || desktop.Ready == "" {

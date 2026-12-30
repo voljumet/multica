@@ -160,6 +160,11 @@ func (r *OutboundReplier) Reply(ctx context.Context, inst engine.ResolvedInstall
 			r.logger.WarnContext(ctx, "wecom replier: offline notice failed",
 				"installation_id", util.UUIDToString(inst.ID), "error", err)
 		}
+	case engine.OutcomeNeedsVerification:
+		if err := r.post(ctx, inst, msg, c.NeedsVerification(res)); err != nil {
+			r.logger.WarnContext(ctx, "wecom replier: verification notice failed",
+				"installation_id", util.UUIDToString(inst.ID), "error", err)
+		}
 	case engine.OutcomeAgentArchived:
 		if err := r.post(ctx, inst, msg, c.AgentArchived); err != nil {
 			r.logger.WarnContext(ctx, "wecom replier: archived notice failed",
@@ -173,6 +178,11 @@ func (r *OutboundReplier) Reply(ctx context.Context, inst engine.ResolvedInstall
 	case engine.OutcomeChatStarted:
 		if err := r.post(ctx, inst, msg, c.ChatStarted); err != nil {
 			r.logger.WarnContext(ctx, "wecom replier: new-chat confirmation failed",
+				"installation_id", util.UUIDToString(inst.ID), "error", err)
+		}
+	case engine.OutcomeHelp:
+		if err := r.post(ctx, inst, msg, c.Help); err != nil {
+			r.logger.WarnContext(ctx, "wecom replier: help reply failed",
 				"installation_id", util.UUIDToString(inst.ID), "error", err)
 		}
 	case engine.OutcomeIssueUsage:

@@ -2,9 +2,10 @@
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { FolderMinus, Monitor, Moon, SquarePen, Sun } from "@multica/ui/icons";
+import { FolderMinus, Monitor, Moon, Palette, SquarePen, Sun } from "@multica/ui/icons";
 import { Command as CommandPrimitive } from "cmdk";
 import { useAppearanceStore } from "@multica/core/appearance";
+import { useConfigStore } from "@multica/core/config";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { useIssueStatuses } from "@multica/core/issue-statuses/hooks";
 import { issueDetailOptions } from "@multica/core/issues/queries";
@@ -13,6 +14,7 @@ import { useModalStore } from "@multica/core/modals";
 import { PROJECT_STATUS_CONFIG, PROJECT_STATUS_ORDER } from "@multica/core/projects/config";
 import { useUpdateProject } from "@multica/core/projects/mutations";
 import { projectListOptions } from "@multica/core/projects/queries";
+import { useProjectChoices } from "../../projects/use-project-choices";
 import type { Agent, ChatSession, Project } from "@multica/core/types";
 import { useTheme } from "@multica/ui/components/common/theme-provider";
 import { cn } from "@multica/ui/lib/utils";
@@ -26,6 +28,7 @@ import { scoreRow, scoreText } from "../matching";
 import { usePalette } from "../palette-context";
 import { PaletteGroup, ROW_CLASS, ROW_ICON_CLASS, RowCheck } from "../rows";
 import { IssueResultRow } from "../result-rows";
+import { ServerSearchStatus } from "../server-search-status";
 import { useServerSearch } from "../use-server-search";
 
 type ThemeValue = "light" | "dark" | "system";
@@ -37,6 +40,7 @@ export function ThemePage({ query }: { query: string }) {
   const { theme: mode, setTheme: setMode } = useTheme();
   const appliedMode = useAppliedMode();
   const setAppearance = useAppearanceStore((s) => s.set);
+  const storeEnabled = useConfigStore((s) => s.themeStoreEnabled);
   const { themes, selected } = useColorThemes();
   const themeLabel = useThemeLabel();
   const currentMode = mode ?? "system";
@@ -50,12 +54,18 @@ export function ThemePage({ query }: { query: string }) {
   const visibleThemes = q
     ? themes.filter((manifest) => scoreRow(themeLabel(manifest), [manifest.id, manifest.name], q) > 0)
     : themes;
+  const browseStoreLabel = t(($) => $.theme.browse_store);
+  const showBrowseStore =
+    storeEnabled &&
+    (!q || scoreRow(browseStoreLabel, ["store", "theme store", "browse", "install", "more", "主题商店", "商店", "安装", "更多"], q) > 0);
   return (
     <>
       {visibleModes.length > 0 && (
         <PaletteGroup heading={tLayout(($) => $.account.mode)}>
           {visibleModes.map((option) => (
             <CommandPrimitive.Item
+              data-mc="palette-item"
+              data-type="option"
               key={option.value}
               value={`theme:${option.value}`}
               onSelect={() => {
@@ -73,10 +83,12 @@ export function ThemePage({ query }: { query: string }) {
           ))}
         </PaletteGroup>
       )}
-      {visibleThemes.length > 0 && (
+      {(visibleThemes.length > 0 || showBrowseStore) && (
         <PaletteGroup heading={tLayout(($) => $.account.theme)}>
           {visibleThemes.map((manifest) => (
             <CommandPrimitive.Item
+              data-mc="palette-item"
+              data-type="option"
               key={manifest.id}
               value={`color-theme:${manifest.id}`}
               onSelect={() => {
@@ -92,6 +104,24 @@ export function ThemePage({ query }: { query: string }) {
               {selected.id === manifest.id && <RowCheck label={t(($) => $.commands.current_theme_aria)} />}
             </CommandPrimitive.Item>
           ))}
+          {showBrowseStore && (
+            <CommandPrimitive.Item
+              data-mc="palette-item"
+              data-type="option"
+              key="theme-store"
+              value="theme-store:browse"
+              onSelect={() => {
+                palette.close();
+                useModalStore.getState().open("theme-store");
+              }}
+              className={ROW_CLASS}
+            >
+              <Palette className={ROW_ICON_CLASS} />
+              <span className="min-w-0 flex-1 truncate">
+                <HighlightText text={browseStoreLabel} query={query} />
+              </span>
+            </CommandPrimitive.Item>
+          )}
         </PaletteGroup>
       )}
     </>
@@ -111,6 +141,8 @@ export function ProjectStatusPage({ project, query }: { project: Project; query:
     <PaletteGroup heading={t(($) => $.pages.project_status)}>
       {visible.map((status) => (
         <CommandPrimitive.Item
+          data-mc="palette-item"
+          data-type="option"
           key={status}
           value={`project-status:${status}`}
           onSelect={() => {
@@ -144,7 +176,8 @@ export function AgentAssignIssuePage({ agent, query }: { agent: Agent; query: st
   const updateIssue = useUpdateIssue();
   const { entryOf } = useIssueStatuses(wsId);
   const openModal = useModalStore((s) => s.open);
-  const { results, isLoading, stale } = useServerSearch(query, { projects: false });
+  const search = useServerSearch(query, { projects: false });
+  const { results, stale } = search;
   const newIssueLabel = t(($) => $.agent.new_issue, { name: agent.name });
   const q = query.trim().toLowerCase();
 
@@ -171,10 +204,14 @@ export function AgentAssignIssuePage({ agent, query }: { agent: Agent; query: st
       {(!q || scoreText(newIssueLabel, q) > 0) && (
         <PaletteGroup heading={t(($) => $.groups.new)}>
           <CommandPrimitive.Item
+            data-mc="palette-item"
+            data-type="option"
             value="agent-new-issue"
             onSelect={() => {
               palette.close();
-              useModalStore.getState().open("quick-create-issue", { agent_id: agent.id });
+              useModalStore
+                .getState()
+                .open("create-issue", { assignee_type: "agent", assignee_id: agent.id });
             }}
             className={ROW_CLASS}
           >
@@ -186,6 +223,7 @@ export function AgentAssignIssuePage({ agent, query }: { agent: Agent; query: st
       {!q && (
         <div className="px-4 py-3 text-caption text-muted-foreground">{t(($) => $.empty.type_to_find_issue)}</div>
       )}
+      <ServerSearchStatus search={search} empty={!stale && !!q && results.issues.length === 0} />
       {results.issues.length > 0 && (
         <PaletteGroup heading={t(($) => $.groups.issues)}>
           {results.issues.map((issue) => (
@@ -198,9 +236,6 @@ export function AgentAssignIssuePage({ agent, query }: { agent: Agent; query: st
             />
           ))}
         </PaletteGroup>
-      )}
-      {!isLoading && !stale && q && results.issues.length === 0 && (
-        <div className="py-8 text-center text-body text-muted-foreground">{t(($) => $.empty.no_results)}</div>
       )}
     </>
   );
@@ -220,25 +255,36 @@ export function ChatProjectPage({
   const palette = usePalette();
   const { data: projects = [] } = useQuery(projectListOptions(wsId));
   const current = session.project_id ?? null;
+  const { choices, recordProject } = useProjectChoices(projects, current);
   const q = query.trim().toLowerCase();
-  const visible = projects
+  const visible = choices
     .filter((project) => project.status !== "cancelled" || project.id === current)
     .filter((project) => !q || scoreText(project.title, q) > 0);
   const noProjectLabel = t(($) => $.pages.no_project);
   const select = (projectId: string | null) => {
     palette.close();
+    recordProject(projectId);
     changeProject(projectId);
   };
   return (
     <PaletteGroup heading={t(($) => $.pages.project)}>
       {current && (!q || scoreText(noProjectLabel, q) > 0) && (
-        <CommandPrimitive.Item value="chat-project:none" onSelect={() => select(null)} className={ROW_CLASS}>
+        <CommandPrimitive.Item
+          data-mc="palette-item"
+          data-type="option"
+          data-no-auto-select={q ? "true" : undefined}
+          value="chat-project:none"
+          onSelect={() => select(null)}
+          className={ROW_CLASS}
+        >
           <FolderMinus className={ROW_ICON_CLASS} />
           <span className="min-w-0 flex-1 truncate text-muted-foreground">{noProjectLabel}</span>
         </CommandPrimitive.Item>
       )}
       {visible.map((project) => (
         <CommandPrimitive.Item
+          data-mc="palette-item"
+          data-type="option"
           key={project.id}
           value={`chat-project:${project.id}`}
           onSelect={() => select(project.id)}

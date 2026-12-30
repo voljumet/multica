@@ -1,11 +1,11 @@
 import type { Metadata, Viewport } from "next";
+import { headers } from "next/headers";
 import Script from "next/script";
 import { Inter, Geist_Mono, JetBrains_Mono, Source_Serif_4 } from "next/font/google";
 import { ThemeProvider } from "@/components/theme-provider";
 import { Toaster } from "@multica/ui/components/ui/sonner";
 import { cn } from "@multica/ui/lib/utils";
 import { WebProviders } from "@/components/web-providers";
-import { RESOURCES } from "@multica/views/locales";
 import { getRequestLocale } from "@/lib/request-locale";
 import { HTML_LANG } from "@/lib/html-lang";
 import { SITE_TITLE, TITLE_TEMPLATE } from "@/platform/document-title";
@@ -16,6 +16,10 @@ import {
 } from "@/config/runtime-urls";
 import { resolveGoogleAnalyticsId } from "@/config/google-analytics";
 import { GoogleAnalytics } from "@/components/google-analytics";
+import {
+  isPosthogProxyEnabled,
+  POSTHOG_PROXY_PATH,
+} from "@/platform/posthog-proxy";
 import "./globals.css";
 
 // Inter is the Latin UI face. next/font produces a hashed family (`__Inter_xxx`)
@@ -77,6 +81,11 @@ const sourceSerif = Source_Serif_4({
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
+  // Draw under the camera, rounded corners and home indicator instead of
+  // letterboxing the page inside the safe area. Without it iOS reports every
+  // env(safe-area-inset-*) as 0. globals.css keeps content clear of those
+  // regions.
+  viewportFit: "cover",
   themeColor: [
     { media: "(prefers-color-scheme: light)", color: "#ffffff" },
     { media: "(prefers-color-scheme: dark)", color: "#05070b" },
@@ -90,7 +99,7 @@ export const metadata: Metadata = {
     template: TITLE_TEMPLATE,
   },
   description:
-    "Source-available platform that turns coding agents into real teammates. Assign tasks, track progress, compound skills.",
+    "The team workspace for coding agents. Connect Antigravity, Claude Code, Codex, and more to one shared board — run recurring engineering work and review every result.",
   icons: {
     icon: [{ url: "/favicon.svg", type: "image/svg+xml" }],
     shortcut: ["/favicon.svg"],
@@ -106,9 +115,10 @@ export const metadata: Metadata = {
   appleWebApp: {
     capable: true,
     title: "Multica",
-    // `default` keeps the web view below the status bar. Going edge-to-edge
-    // (`black-translucent` + viewport-fit=cover) needs env(safe-area-inset-*)
-    // padding, which no surface in the app has yet.
+    // `default` keeps the web view below the status bar, which iOS paints in
+    // the theme colour with legible text. `black-translucent` would put the
+    // page under it too, but always draws the status text white, unreadable
+    // on the light themes.
     statusBarStyle: "default",
   },
   openGraph: {
@@ -118,8 +128,8 @@ export const metadata: Metadata = {
   },
   twitter: {
     card: "summary_large_image",
-    site: "@multica_hq",
-    creator: "@multica_hq",
+    site: "@MulticaAI",
+    creator: "@MulticaAI",
   },
   alternates: {
     canonical: "/",
@@ -136,7 +146,12 @@ export default async function RootLayout({
   children: React.ReactNode;
 }) {
   const locale = await getRequestLocale();
-  const resources = { [locale]: RESOURCES[locale] };
+  const headerList = await headers();
+  const requestHost =
+    headerList.get("x-forwarded-host") ?? headerList.get("host");
+  const posthogProxyPath = isPosthogProxyEnabled(process.env, requestHost)
+    ? POSTHOG_PROXY_PATH
+    : undefined;
   const apiBaseUrl = resolveBrowserApiBaseUrl(process.env);
   const wsUrl = resolveBrowserWsUrl(process.env);
   // Opt-in Google Analytics: omitted entirely unless GOOGLE_ANALYTICS_ID is set.
@@ -155,7 +170,7 @@ export default async function RootLayout({
     <html
       lang={HTML_LANG[locale]}
       suppressHydrationWarning
-      className={cn("antialiased font-sans h-full", inter.variable, geistMono.variable, jetbrainsMono.variable, sourceSerif.variable)}
+      className={cn("font-sans h-full", inter.variable, geistMono.variable, jetbrainsMono.variable, sourceSerif.variable)}
     >
       <body className="h-full overflow-hidden">
         {/*
@@ -179,14 +194,14 @@ export default async function RootLayout({
         <ThemeProvider>
           <WebProviders
             locale={locale}
-            resources={resources}
             apiBaseUrl={apiBaseUrl}
             wsUrl={wsUrl}
             devToolbarApiUrl={devToolbarApiUrl}
+            posthogProxyPath={posthogProxyPath}
           >
             {children}
+            <Toaster />
           </WebProviders>
-          <Toaster />
         </ThemeProvider>
         {googleAnalyticsId && <GoogleAnalytics measurementId={googleAnalyticsId} />}
       </body>

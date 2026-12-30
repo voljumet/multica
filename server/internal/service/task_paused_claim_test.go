@@ -69,7 +69,7 @@ func TestExpireStaleQueuedTasksSkipsPausedAgents(t *testing.T) {
 
 	expired, err := queries.ExpireStaleQueuedTasks(ctx, db.ExpireStaleQueuedTasksParams{
 		ReconnectGraceSecs: 1,
-		MaxPerTick: 100,
+		MaxPerTick:         100,
 	})
 	if err != nil {
 		t.Fatalf("expire stale queued tasks: %v", err)
@@ -95,7 +95,7 @@ func TestExpireStaleQueuedTasksSkipsPausedAgents(t *testing.T) {
 	}
 	expired, err = queries.ExpireStaleQueuedTasks(ctx, db.ExpireStaleQueuedTasksParams{
 		ReconnectGraceSecs: 1,
-		MaxPerTick: 100,
+		MaxPerTick:         100,
 	})
 	if err != nil {
 		t.Fatalf("expire stale queued tasks after resume: %v", err)

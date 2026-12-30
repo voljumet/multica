@@ -3,8 +3,10 @@
 import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ExternalLink, Link2, Pencil, Pin, PinOff, Trash2 } from "@multica/ui/icons";
-import { copyText } from "@multica/ui/lib/clipboard";
+import { Archive, ArchiveRestore, ExternalLink, Link2, Monitor, Pencil, Star, Trash2, Type } from "@multica/ui/icons";
+import { PinToggleIcon } from "@multica/ui/components/common/toggle-icons";
+import { copyText, copyTextAndHtml } from "@multica/ui/lib/clipboard";
+import { IconButton } from "@multica/ui/components/common/icon-button";
 import { Button } from "@multica/ui/components/ui/button";
 import { Spinner } from "@multica/ui/components/ui/spinner";
 import {
@@ -21,8 +23,16 @@ import {
 } from "@multica/ui/components/ui/dropdown-menu";
 import { useAuthStore } from "@multica/core/auth";
 import { useWorkspaceId } from "@multica/core/hooks";
+import {
+  isV1ProjectInSidebar,
+  useV1SidebarPrefs,
+} from "@multica/core/navigation";
+import { useV1SidebarEdits } from "../../layout/use-v1-sidebar-edits";
 import { useModalStore } from "@multica/core/modals";
 import { useWorkspacePaths } from "@multica/core/paths";
+import { useIsGuest } from "@multica/core/permissions";
+import { cn } from "@multica/ui/lib/utils";
+import { useAppShell } from "../../layout/app-shell-context";
 import { pinListOptions, useCreatePin, useDeletePin } from "@multica/core/pins";
 import { ProjectDeletionOfflineError, useDeleteProject } from "@multica/core/projects";
 import { canDeleteProject } from "@multica/core/projects/deletion-permissions";
@@ -31,19 +41,26 @@ import { agentListOptions, memberListOptions } from "@multica/core/workspace/que
 import { useT } from "../../i18n";
 import { useIntentNavigate, useNavigation } from "../../navigation";
 import { CollectionRowMenu } from "../../layout/collection-list";
+import { titleLinkPayload } from "../../common/title-link";
+import { useArchiveProjects, useRestoreProjects } from "./project-archive";
+import { getProjectFoldersExtension } from "../../extensions";
 
 export function DeleteProjectsDialog({
   rows,
   open,
   onOpenChange,
   onDeleted,
+  onArchiveInstead,
 }: {
   rows: Project[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onDeleted?: () => void;
+  /** Offers archiving as the reversible alternative; omitted when every row is already archived. */
+  onArchiveInstead?: () => void;
 }) {
   const { t } = useT("projects");
+  const canArchiveInstead = !!onArchiveInstead && rows.some((p) => !p.archived_at);
   const deleteProject = useDeleteProject();
   const [deleting, setDeleting] = useState(false);
 
@@ -81,7 +98,29 @@ export function DeleteProjectsDialog({
             {t(($) => $.delete_dialog.description)}
           </DialogDescription>
         </DialogHeader>
+        {canArchiveInstead && (
+          <div className="flex items-start gap-2 rounded-lg border bg-muted/40 px-3 py-2 text-caption text-muted-foreground">
+            <Archive className="mt-0.5 size-3.5 shrink-0" />
+            <span>{t(($) => $.delete_dialog.archive_hint)}</span>
+          </div>
+        )}
         <DialogFooter>
+          {canArchiveInstead && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="sm:mr-auto"
+              disabled={deleting}
+              onClick={() => {
+                onOpenChange(false);
+                onArchiveInstead?.();
+              }}
+            >
+              <Archive className="size-3.5" />
+              {t(($) => $.delete_dialog.archive_instead)}
+            </Button>
+          )}
           <Button
             type="button"
             variant="outline"
@@ -105,6 +144,47 @@ export function DeleteProjectsDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+export function V1ProjectSidebarToggle({
+  project,
+  pinned,
+  variant,
+}: {
+  project: Project;
+  pinned: boolean;
+  variant: "menu" | "star";
+}) {
+  const { t } = useT("layout");
+  const wsId = useWorkspaceId();
+  const userId = useAuthStore((s) => s.user?.id ?? null);
+  const prefs = useV1SidebarPrefs(wsId, { projects: true });
+  const actions = useV1SidebarEdits(wsId, { projects: true });
+  // Pinned masks the Projects row unless the user hid the whole section.
+  if (pinned && !prefs.hiddenSections.includes("pinned")) return null;
+
+  const inSidebar = isV1ProjectInSidebar(project, prefs, userId);
+  const toggle = () => inSidebar ? actions.removeProject(project.id) : actions.addProject(project.id);
+  const label = inSidebar ? t(($) => $.v1.remove_from_sidebar) : t(($) => $.v1.add_to_sidebar);
+  if (variant === "star") {
+    return (
+      <IconButton
+        label={label}
+        aria-pressed={inSidebar}
+        size="icon-xs"
+        className={inSidebar ? "text-warning" : "text-muted-foreground"}
+        onClick={toggle}
+      >
+        <Star className={cn(inSidebar && "fill-current")} />
+      </IconButton>
+    );
+  }
+  return (
+    <DropdownMenuItem onClick={toggle}>
+      <Star className={cn("size-3.5", inSidebar && "fill-current text-warning")} />
+      {label}
+    </DropdownMenuItem>
   );
 }
 
@@ -135,12 +215,19 @@ export function ProjectRowActions({
   const { t } = useT("projects");
   const { t: tCommon } = useT("common");
   const { t: tLayout } = useT("layout");
+  const wsId = useWorkspaceId();
+  const guest = useIsGuest(wsId || undefined);
+  const shell = useAppShell();
+  const showV1SidebarToggle = Boolean(shell?.v1Enabled && !guest && !project.archived_at);
+  const ProjectFolderItems = getProjectFoldersExtension()?.ProjectMenuItems;
   const wsPaths = useWorkspacePaths();
   const intentNavigate = useIntentNavigate();
-  const { getShareableUrl } = useNavigation();
+  const { getShareableUrl, openInDesktop } = useNavigation();
   const createPin = useCreatePin();
   const deletePin = useDeletePin();
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const { requestArchive, dialog: archiveDialog } = useArchiveProjects();
+  const restore = useRestoreProjects();
 
   const togglePin = () => {
     if (pinned) deletePin.mutate({ itemType: "project", itemId: project.id });
@@ -149,6 +236,17 @@ export function ProjectRowActions({
   const copyLink = async () => {
     if (await copyText(getShareableUrl(wsPaths.projectDetail(project.id)))) {
       toast.success(tLayout(($) => $.rail.link_copied));
+    }
+  };
+  const copyTitleAsLink = async () => {
+    const { text, html } = titleLinkPayload(
+      project.title,
+      getShareableUrl(wsPaths.projectDetail(project.id)),
+    );
+    if (await copyTextAndHtml(text, html)) {
+      toast.success(t(($) => $.detail.toast_title_link_copied));
+    } else {
+      toast.error(t(($) => $.detail.toast_title_link_copy_failed));
     }
   };
 
@@ -188,30 +286,51 @@ export function ProjectRowActions({
           <ExternalLink className="size-3.5" />
           {tCommon(($) => $.navigation.open_in_new_tab)}
         </DropdownMenuItem>
+        {openInDesktop && (
+          <DropdownMenuItem
+            onClick={() => openInDesktop(wsPaths.projectDetail(project.id))}
+          >
+            <Monitor className="size-3.5" />
+            {tCommon(($) => $.navigation.open_in_desktop)}
+          </DropdownMenuItem>
+        )}
+        {ProjectFolderItems && <ProjectFolderItems project={project} />}
         <DropdownMenuSeparator />
+        {showV1SidebarToggle ? (
+          <V1ProjectSidebarToggle project={project} pinned={pinned} variant="menu" />
+        ) : null}
         <DropdownMenuItem onClick={togglePin}>
-          {pinned ? (
-            <PinOff className="size-3.5" />
-          ) : (
-            <Pin className="size-3.5" />
-          )}
+          <PinToggleIcon pinned={pinned} className="size-3.5" />
           {pinned ? t(($) => $.page.unpin) : t(($) => $.page.pin)}
         </DropdownMenuItem>
         <DropdownMenuItem onClick={() => void copyLink()}>
           <Link2 className="size-3.5" />
           {tLayout(($) => $.rail.copy_link)}
         </DropdownMenuItem>
+        <DropdownMenuItem onClick={() => void copyTitleAsLink()}>
+          <Type className="size-3.5" />
+          {t(($) => $.detail.copy_title_as_link)}
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        {project.archived_at ? (
+          <DropdownMenuItem onClick={() => restore(project)}>
+            <ArchiveRestore className="size-3.5" />
+            {t(($) => $.page.restore)}
+          </DropdownMenuItem>
+        ) : (
+          <DropdownMenuItem onClick={() => requestArchive([project])}>
+            <Archive className="size-3.5" />
+            {t(($) => $.page.archive)}
+          </DropdownMenuItem>
+        )}
         {canDelete && (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              variant="destructive"
-              onClick={() => setDeleteOpen(true)}
-            >
-              <Trash2 className="size-3.5" />
-              {t(($) => $.page.delete)}
-            </DropdownMenuItem>
-          </>
+          <DropdownMenuItem
+            variant="destructive"
+            onClick={() => setDeleteOpen(true)}
+          >
+            <Trash2 className="size-3.5" />
+            {t(($) => $.page.delete)}
+          </DropdownMenuItem>
         )}
         {trailing}
       </CollectionRowMenu>
@@ -220,7 +339,9 @@ export function ProjectRowActions({
         rows={[project]}
         open={deleteOpen}
         onOpenChange={setDeleteOpen}
+        onArchiveInstead={() => requestArchive([project], { immediate: true })}
       />
+      {archiveDialog}
     </>
   );
 }

@@ -67,9 +67,9 @@ function DueDateHeader({
           <Pressable
             onPress={onClear}
             hitSlop={6}
-            className="px-2 py-1 rounded-md active:bg-secondary"
+            className="shrink-0 px-2 py-1 rounded-md active:bg-secondary"
           >
-            <Text className="text-sm text-destructive">
+            <Text className="text-sm text-destructive" numberOfLines={1}>
               {t("picker.clear")}
             </Text>
           </Pressable>
@@ -77,9 +77,9 @@ function DueDateHeader({
         <Pressable
           onPress={onDone}
           hitSlop={6}
-          className="px-2 py-1 rounded-md active:bg-secondary"
+          className="shrink-0 px-2 py-1 rounded-md active:bg-secondary"
         >
-          <Text className="text-sm font-medium text-primary">
+          <Text className="text-sm font-medium text-primary" numberOfLines={1}>
             {t("common:actions.done")}
           </Text>
         </Pressable>

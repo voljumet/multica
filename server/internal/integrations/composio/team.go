@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -14,6 +16,19 @@ import (
 	sdk "github.com/multica-ai/multica/server/pkg/composio"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
+
+// ErrTeamConnectRefused is returned by a TeamConnectGate, and then by
+// CompleteCallback, when the workspace may not add the team account.
+var ErrTeamConnectRefused = errors.New("composio: team account not included in the workspace's plan")
+
+// TeamConnectGate decides, when a completed handshake is about to write a team
+// account, whether the workspace may add it. It returns ErrTeamConnectRefused
+// to refuse, or admitted, which runs once the account is written. The handler
+// supplies it; nil admits every account, as on a self-hosted deployment.
+type TeamConnectGate func(ctx context.Context, workspaceID pgtype.UUID, toolkitSlug string) (admitted func(context.Context), err error)
+
+// SetTeamConnectGate installs the gate. Call it before serving requests.
+func (s *Service) SetTeamConnectGate(gate TeamConnectGate) { s.teamConnectGate = gate }
 
 // ErrTeamAccountsUnavailable is returned when the configured SDK or store
 // cannot serve team accounts or tool execution (test fakes that predate them).
@@ -48,10 +63,17 @@ type CallbackResult struct {
 	ToolkitSlug string
 	// WorkspaceID is set for a team account.
 	WorkspaceID string
-	// UserID is the member who connected a personal account.
-	UserID string
+	// UserID is the member who connected a personal account, and
+	// PersonalWorkspaceID the workspace it belongs to (empty for a legacy
+	// account).
+	UserID              string
+	PersonalWorkspaceID string
+	// ConnectedBy is the admin who connected a team account.
+	ConnectedBy string
 	// ReturnTo is the app path the flow started from, if any.
 	ReturnTo string
+	// Desktop is true when the flow started from the Desktop app.
+	Desktop bool
 }
 
 // Team reports whether the handshake connected a team account.
@@ -76,7 +98,7 @@ func (s *Service) teamStore() (TeamStore, error) {
 // BeginTeamConnect starts the connect handshake for a workspace's team
 // account. The caller has already checked that actorID administers the
 // workspace.
-func (s *Service) BeginTeamConnect(ctx context.Context, workspaceID, actorID pgtype.UUID, toolkitSlug, returnTo string) (string, error) {
+func (s *Service) BeginTeamConnect(ctx context.Context, workspaceID, actorID pgtype.UUID, toolkitSlug, returnTo string, desktop bool) (string, error) {
 	if !SafeReturnPath(returnTo) {
 		returnTo = ""
 	}
@@ -99,6 +121,7 @@ func (s *Service) BeginTeamConnect(ctx context.Context, workspaceID, actorID pgt
 		WorkspaceID:  util.UUIDToString(workspaceID),
 		ConnectedBy:  util.UUIDToString(actorID),
 		ReturnTo:     returnTo,
+		Desktop:      desktop,
 		Exp:          s.now().Add(s.stateTTL).Unix(),
 	})
 	if err != nil {
@@ -136,6 +159,19 @@ func (s *Service) completeTeamCallback(ctx context.Context, claims stateClaims, 
 	if err := s.verifyAccountOwnership(ctx, connectedAccountID, claims.UserID, claims.AuthConfigID); err != nil {
 		return err
 	}
+	admitted := func(context.Context) {}
+	if s.teamConnectGate != nil {
+		gateAdmitted, err := s.teamConnectGate(ctx, workspaceID, claims.ToolkitSlug)
+		if err != nil {
+			// Keep the existing connection and drop the account Composio just
+			// created, so it holds no grant Multica does not track.
+			if errors.Is(err, ErrTeamConnectRefused) {
+				s.revokeUpstream(ctx, connectedAccountID)
+			}
+			return err
+		}
+		admitted = gateAdmitted
+	}
 	row, err := store.UpsertWorkspaceComposioConnection(ctx, db.UpsertWorkspaceComposioConnectionParams{
 		WorkspaceID:        workspaceID,
 		ToolkitSlug:        claims.ToolkitSlug,
@@ -158,6 +194,7 @@ func (s *Service) completeTeamCallback(ctx context.Context, claims stateClaims, 
 	for _, old := range replaced {
 		s.revokeUpstream(ctx, old.ConnectedAccountID)
 	}
+	admitted(ctx)
 	return nil
 }
 
@@ -175,11 +212,8 @@ func (s *Service) DisconnectTeam(ctx context.Context, workspaceID, connectionID 
 	if row.Status == "revoked" {
 		return row, nil
 	}
-	if err := s.sdk.RevokeConnection(ctx, row.ConnectedAccountID); err != nil && !isNotFound(err) {
-		return row, fmt.Errorf("composio: revoke connection: %w", err)
-	}
-	if err := s.sdk.DeleteConnectedAccount(ctx, row.ConnectedAccountID); err != nil && !isNotFound(err) {
-		return row, fmt.Errorf("composio: delete connected account: %w", err)
+	if err := s.removeUpstream(ctx, row.ConnectedAccountID); err != nil {
+		return row, err
 	}
 	if err := store.SetWorkspaceComposioConnectionStatus(ctx, db.SetWorkspaceComposioConnectionStatusParams{
 		ID: row.ID, WorkspaceID: workspaceID, Status: "revoked",
@@ -190,17 +224,59 @@ func (s *Service) DisconnectTeam(ctx context.Context, workspaceID, connectionID 
 	return row, nil
 }
 
+// revokeUpstream is removeUpstream for an account Multica has already dropped,
+// where a failure has no caller to report to.
 func (s *Service) revokeUpstream(ctx context.Context, connectedAccountID string) {
-	if err := s.sdk.RevokeConnection(ctx, connectedAccountID); err != nil && !isNotFound(err) {
-		return
+	if err := s.removeUpstream(ctx, connectedAccountID); err != nil {
+		slog.WarnContext(ctx, "composio: remove replaced connected account failed",
+			"connected_account_id", connectedAccountID, "error", err)
 	}
-	_ = s.sdk.DeleteConnectedAccount(ctx, connectedAccountID)
 }
 
-// ensureAuthConfig returns the toolkit's auth config, creating one with
-// Composio's managed app when the project has none and the toolkit offers
-// managed auth. This is what lets every catalog app connect without a
-// dashboard step.
+// removeUpstream revokes a connected account's provider grant and then
+// deletes it at Composio. Deleting does not revoke the provider's tokens, so
+// any revoke failure that may have left the grant live is returned and the
+// caller keeps the account for a retry. 404 from either call means it is
+// already gone.
+func (s *Service) removeUpstream(ctx context.Context, connectedAccountID string) error {
+	if err := s.sdk.RevokeConnection(ctx, connectedAccountID); err != nil && !nothingToRevoke(err) {
+		return fmt.Errorf("composio: revoke connection: %w", err)
+	}
+	if err := s.sdk.DeleteConnectedAccount(ctx, connectedAccountID); err != nil && !isNotFound(err) {
+		return fmt.Errorf("composio: delete connected account: %w", err)
+	}
+	return nil
+}
+
+// nothingToRevoke reports whether Composio refused a revoke because the
+// account holds no grant it can revoke: 400 for an auth scheme other than
+// OAuth2 (API key, bearer token, Basic), 409 for an account that is no longer
+// ACTIVE, 404 for one that no longer exists. Such an account must still be
+// deletable, or it stays connected with no way to remove it.
+func nothingToRevoke(err error) bool {
+	var apiErr *sdk.APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	switch apiErr.HTTPStatus {
+	case http.StatusBadRequest, http.StatusNotFound, http.StatusConflict:
+		return true
+	}
+	return false
+}
+
+// customAuthCreator is the part of *sdk.Client that registers an auth config
+// whose credentials each member enters on the Connect Link page. It is
+// separate from ToolSDK so fakes written before it keep working.
+type customAuthCreator interface {
+	CreateCustomAuthConfig(ctx context.Context, toolkitSlug, authScheme, name string) (string, error)
+}
+
+// ensureAuthConfig returns the toolkit's auth config, creating one when the
+// project has none: with Composio's managed app when the toolkit offers one,
+// else with no credentials for a toolkit members connect with their own API
+// key, token, or Basic login. This is what lets every catalog app connect
+// without a dashboard step.
 func (s *Service) ensureAuthConfig(ctx context.Context, slug string) (string, error) {
 	id, err := s.authConfigForToolkit(ctx, slug)
 	if err != nil || id != "" {
@@ -217,7 +293,10 @@ func (s *Service) ensureAuthConfig(ctx context.Context, slug string) (string, er
 		}
 		return "", fmt.Errorf("composio: get toolkit: %w", err)
 	}
-	if len(tk.ComposioManagedAuthSchemes) == 0 {
+	managed := len(tk.ComposioManagedAuthSchemes) > 0
+	keyScheme := userKeyScheme(*tk)
+	creator, canCreateKeyConfigs := s.sdk.(customAuthCreator)
+	if !managed && (keyScheme == "" || !canCreateKeyConfigs) {
 		return "", ErrToolkitNotSupported
 	}
 	s.authCreateMu.Lock()
@@ -227,9 +306,20 @@ func (s *Service) ensureAuthConfig(ctx context.Context, slug string) (string, er
 	if id, err := s.authConfigForToolkit(ctx, slug); err != nil || id != "" {
 		return id, err
 	}
-	id, err = tools.CreateManagedAuthConfig(ctx, slug)
-	if err != nil {
-		return "", fmt.Errorf("composio: create managed auth config: %w", err)
+	if managed {
+		id, err = tools.CreateManagedAuthConfig(ctx, slug)
+		if err != nil {
+			return "", fmt.Errorf("composio: create managed auth config: %w", err)
+		}
+	} else {
+		name := tk.Name
+		if name == "" {
+			name = slug
+		}
+		id, err = creator.CreateCustomAuthConfig(ctx, slug, keyScheme, name)
+		if err != nil {
+			return "", fmt.Errorf("composio: create %s auth config: %w", keyScheme, err)
+		}
 	}
 	s.invalidateAuthConfigs()
 	return id, nil

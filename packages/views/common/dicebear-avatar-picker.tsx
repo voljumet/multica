@@ -82,7 +82,7 @@ export function DicebearAvatarPicker({
         <div className="flex justify-center">
           <img
             src={url}
-            alt="avatar preview"
+            alt={t(($) => $.avatar_upload.preview)}
             className="h-24 w-24 rounded-full bg-muted"
           />
         </div>

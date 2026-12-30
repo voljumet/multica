@@ -32,15 +32,33 @@ export function useIssueTimelineAnchor({
   const snapshot = snapshotRef.current;
   // A fresh notification selection owns the landing, even after it marks its
   // highlight consumed. It must not revive the previous reading position.
-  if (skipRestore) snapshot.anchor = null;
+  // Dropped only once the timeline is ready: until then a landing can still
+  // turn out to have no target, and the reader's place is the fallback.
+  if (skipRestore && ready) snapshot.anchor = null;
   const [completed, setCompleted] = useState<AnchorSnapshot | null>(null);
-  const pending = completed !== snapshot ? snapshot.anchor : null;
+  const pending = !skipRestore && completed !== snapshot ? snapshot.anchor : null;
   const complete = useCallback(() => setCompleted(snapshot), [snapshot]);
 
   useEffect(() => {
     if (!container || !ready || skipRestore || pending) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const capture = () => {
+    // Reuse the pre-input reading position when a sidebar changes the
+    // viewport width. The virtualizer may already have compensated for some
+    // rewrapped rows. Correct only the residual, once, before paint.
+    let beforeResize: { row: HTMLElement; width: number; offset: number } | undefined;
+    let observer: ResizeObserver | undefined;
+    const align = () => {
+      if (!beforeResize) return;
+      const c = container.getBoundingClientRect();
+      if (c.width === beforeResize.width) return;
+      const { row, offset } = beforeResize;
+      beforeResize = undefined;
+      if (!c.width || !container.contains(row)) return;
+      const delta = row.getBoundingClientRect().top - c.top - offset;
+      if (Math.abs(delta) >= 1) container.scrollTop += delta;
+    };
+    const capture = (input = false) => {
+      beforeResize = undefined;
       const c = container.getBoundingClientRect();
       if (!c.width || !c.height || typeof document.elementFromPoint !== "function") return;
       // Hit testing finds the visible reply without measuring every offscreen
@@ -50,22 +68,40 @@ export function useIssueTimelineAnchor({
       const anchor = el && container.contains(el)
         ? { commentId: el.id.slice("comment-".length), offset: el.getBoundingClientRect().top - c.top }
         : null;
+      if (input && el && anchor && container.scrollTop > 0 && typeof ResizeObserver !== "undefined") {
+        // Register after the list has mounted so its own observer runs first.
+        if (!observer) {
+          observer = new ResizeObserver(align);
+          observer.observe(container);
+        }
+        beforeResize = { row: el, width: c.width, offset: anchor.offset };
+      }
       write(key, anchor ? JSON.stringify(anchor) : undefined);
     };
     // Desktop commits view state through its tab store. Save after scrolling
     // settles, and before navigation input, instead of updating that store on
     // every animation frame.
-    const schedule = () => { clearTimeout(timer); timer = setTimeout(capture, 100); };
+    const onInput = () => capture(true);
+    const schedule = () => {
+      // Native scroll anchoring can fire before the resize observer on
+      // desktop. Cancel on a user scroll, not the pending width change.
+      if (beforeResize && container.getBoundingClientRect().width === beforeResize.width) {
+        beforeResize = undefined;
+      }
+      clearTimeout(timer);
+      timer = setTimeout(capture, 100);
+    };
     container.addEventListener("scroll", schedule, { passive: true });
-    document.addEventListener("pointerdown", capture, true);
-    document.addEventListener("keydown", capture, true);
-    const frame = requestAnimationFrame(capture);
+    document.addEventListener("pointerdown", onInput, true);
+    document.addEventListener("keydown", onInput, true);
+    const frame = requestAnimationFrame(() => capture());
     return () => {
       clearTimeout(timer);
       cancelAnimationFrame(frame);
+      observer?.disconnect();
       container.removeEventListener("scroll", schedule);
-      document.removeEventListener("pointerdown", capture, true);
-      document.removeEventListener("keydown", capture, true);
+      document.removeEventListener("pointerdown", onInput, true);
+      document.removeEventListener("keydown", onInput, true);
     };
   }, [container, ready, skipRestore, pending, key, write]);
 

@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -21,10 +22,15 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/imagemetadata"
+	"github.com/multica-ai/multica/server/internal/projectaccess"
+	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/storage"
+	"github.com/multica-ai/multica/server/internal/thumbnail"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/protocol"
+	"golang.org/x/text/encoding/unicode"
+	"golang.org/x/text/transform"
 )
 
 // extContentTypes overrides http.DetectContentType for extensions it gets wrong.
@@ -109,6 +115,11 @@ type AttachmentResponse struct {
 	// Displayed image dimensions, absent for non-images and older uploads.
 	Width  *int32 `json:"width,omitempty"`
 	Height *int32 `json:"height,omitempty"`
+	// ThumbnailURL is the stable, auth-gated path of a downscaled copy for
+	// grid tiles, set only for large raster images. Durable like the stable
+	// download path; never a substitute for the original in viewers or
+	// downloads.
+	ThumbnailURL string `json:"thumbnail_url,omitempty"`
 }
 
 // attachmentURLMode selects how DownloadURL is rendered on a response.
@@ -161,7 +172,31 @@ func attachmentURLModeFromRequest(r *http.Request) attachmentURLMode {
 }
 
 func (h *Handler) attachmentToResponse(a db.Attachment, mode attachmentURLMode) AttachmentResponse {
+	return h.attachmentToResponseWithProjectChat(a, mode, false)
+}
+
+func (h *Handler) attachmentToResponseForContext(ctx context.Context, a db.Attachment, mode attachmentURLMode) AttachmentResponse {
+	projectChat, err := h.isProjectMainChatAttachment(ctx, a)
+	if err != nil {
+		// Fail closed: keep project-chat-safe proxy URLs rather than minting a
+		// direct storage or CDN URL when session classification fails.
+		projectChat = true
+	}
+	return h.attachmentToResponseWithProjectChat(a, mode, projectChat)
+}
+
+func (h *Handler) attachmentToResponseWithProjectChat(a db.Attachment, mode attachmentURLMode, projectChat bool) AttachmentResponse {
 	id := uuidToString(a.ID)
+	relPath := util.AttachmentDownloadPath(id)
+	markdownURL := h.buildMarkdownURL(a, id)
+	if projectChat {
+		publicURL := strings.TrimRight(h.cfg.PublicURL, "/")
+		if publicURL != "" {
+			markdownURL = publicURL + relPath
+		} else {
+			markdownURL = relPath
+		}
+	}
 	resp := AttachmentResponse{
 		ID:           id,
 		WorkspaceID:  uuidToString(a.WorkspaceID),
@@ -169,21 +204,28 @@ func (h *Handler) attachmentToResponse(a db.Attachment, mode attachmentURLMode) 
 		UploaderID:   uuidToString(a.UploaderID),
 		Filename:     a.Filename,
 		URL:          a.Url,
-		DownloadURL:  util.AttachmentDownloadPath(id),
-		MarkdownURL:  h.buildMarkdownURL(a, id),
+		DownloadURL:  relPath,
+		MarkdownURL:  markdownURL,
+		ThumbnailURL: h.attachmentThumbnailURL(a, id),
 		ContentType:  a.ContentType,
 		SizeBytes:    a.SizeBytes,
 		CreatedAt:    a.CreatedAt.Time.Format("2006-01-02T15:04:05Z07:00"),
 	}
 	// Installed clients recognize this API shape and fetch private image bytes
 	// with credentials. Keep unbound upload URLs intact for avatar setters.
-	if _, local := h.Storage.(*storage.LocalStorage); local && attachmentIsBound(a) {
+	// Project-chat attachments always stay on the auth-gated API path so they
+	// never expose a raw direct storage URL.
+	if projectChat {
+		resp.URL = resp.MarkdownURL
+	} else if _, local := h.Storage.(*storage.LocalStorage); local && attachmentIsBound(a) {
 		resp.URL = resp.MarkdownURL
 	}
 	// Only CloudFront mode overrides the stable path here; the presign and proxy
 	// modes already leave DownloadURL as the stable path and resolve it at
-	// download time, so stable mode is a no-op for them.
-	if h.CFSigner != nil && mode != attachmentURLModeStable {
+	// download time, so stable mode is a no-op for them. Project-chat files
+	// stay on the stable server-checked path so revocation takes effect
+	// immediately instead of waiting for a signed CDN URL to expire.
+	if !projectChat && h.CFSigner != nil && mode != attachmentURLModeStable {
 		resp.DownloadURL = h.CFSigner.SignedURL(a.Url, time.Now().Add(h.attachmentDownloadURLTTL()))
 	}
 	if a.Width.Valid && a.Height.Valid {
@@ -376,9 +418,23 @@ func (h *Handler) groupChatMessageAttachments(ctx context.Context, workspaceID s
 		return nil
 	}
 	grouped := make(map[string][]AttachmentResponse, len(messageIDs))
+	projectChatBySession := make(map[pgtype.UUID]bool)
 	for _, a := range attachments {
 		mid := uuidToString(a.ChatMessageID)
-		grouped[mid] = append(grouped[mid], h.attachmentToResponse(a, attachmentURLModeSigned))
+		projectChat := false
+		if a.ChatSessionID.Valid {
+			cached, seen := projectChatBySession[a.ChatSessionID]
+			if !seen {
+				var checkErr error
+				cached, checkErr = h.isProjectMainChatAttachment(ctx, a)
+				if checkErr != nil {
+					cached = true
+				}
+				projectChatBySession[a.ChatSessionID] = cached
+			}
+			projectChat = cached
+		}
+		grouped[mid] = append(grouped[mid], h.attachmentToResponseWithProjectChat(a, attachmentURLModeSigned, projectChat))
 	}
 	return grouped
 }
@@ -398,6 +454,12 @@ func (h *Handler) UploadFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	workspaceID := h.resolveWorkspaceID(r)
+	// A workspace-bound PAT uploads only into its own workspace: not into
+	// another one, and not as a user-level file outside any workspace.
+	if patBoundToOtherWorkspace(r, workspaceID) {
+		writeError(w, http.StatusForbidden, "token is bound to a different workspace")
+		return
+	}
 
 	err := parseUploadForm(w, r)
 	if r.MultipartForm != nil {
@@ -451,7 +513,7 @@ func (h *Handler) UploadFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	filename := id.String() + path.Ext(header.Filename)
+	filename := id.String() + storage.KeyExt(header.Filename)
 	var key string
 	if workspaceID != "" {
 		key = "workspaces/" + workspaceID + "/" + filename
@@ -461,7 +523,8 @@ func (h *Handler) UploadFile(w http.ResponseWriter, r *http.Request) {
 
 	// If workspace context is available, validate membership before uploading.
 	if workspaceID != "" {
-		if _, err := h.getWorkspaceMember(r.Context(), userID, workspaceID); err != nil {
+		member, err := h.getWorkspaceMember(r.Context(), userID, workspaceID)
+		if err != nil {
 			writeError(w, http.StatusForbidden, "not a member of this workspace")
 			return
 		}
@@ -476,6 +539,12 @@ func (h *Handler) UploadFile(w http.ResponseWriter, r *http.Request) {
 			Filename:     header.Filename,
 			ContentType:  contentType,
 			SizeBytes:    int64(len(data)),
+		}
+
+		if (r.FormValue("chat_session_id") != "" || r.FormValue("task_id") != "") &&
+			(r.FormValue("issue_id") != "" || r.FormValue("comment_id") != "") {
+			writeError(w, http.StatusBadRequest, "chat_session_id cannot be combined with issue_id or comment_id")
+			return
 		}
 
 		if issueID := r.FormValue("issue_id"); issueID != "" {
@@ -494,7 +563,14 @@ func (h *Handler) UploadFile(w http.ResponseWriter, r *http.Request) {
 			if !h.requireProjectVisible(w, r, workspaceID, issue.ProjectID, http.StatusForbidden, "invalid issue_id") {
 				return
 			}
-			params.IssueID = issue.ID
+			// A guest's upload (MUL-9420) is a draft for its next comment, not
+			// a change to the issue: it stays unbound, visible only to the
+			// guest, until CreateComment links it with the comment
+			// (LinkAttachmentsToComment accepts unbound rows). A member's
+			// upload still attaches to the issue at once.
+			if uploaderType != "member" || !h.isGuest(r, workspaceID, userID) {
+				params.IssueID = issue.ID
+			}
 		}
 		if commentID := r.FormValue("comment_id"); commentID != "" {
 			commentUUID, ok := parseUUIDOrBadRequest(w, commentID, "comment_id")
@@ -510,6 +586,13 @@ func (h *Handler) UploadFile(w http.ResponseWriter, r *http.Request) {
 			if !h.requireIssueIDVisible(w, r, workspaceID, comment.IssueID, http.StatusForbidden, "invalid comment_id") {
 				return
 			}
+			// A guest attaches files only to its own comments (MUL-9420);
+			// seeing a comment is not enough to add to it.
+			if uploaderType == "member" && h.isGuest(r, workspaceID, userID) &&
+				(comment.AuthorType != "member" || uuidToString(comment.AuthorID) != userID) {
+				writeError(w, http.StatusForbidden, "invalid comment_id")
+				return
+			}
 			params.CommentID = comment.ID
 		}
 		if chatSessionID := r.FormValue("chat_session_id"); chatSessionID != "" {
@@ -519,6 +602,30 @@ func (h *Handler) UploadFile(w http.ResponseWriter, r *http.Request) {
 			session, ok := h.gatePublicChatSessionForUser(w, r, userID, workspaceID, chatSessionID)
 			if !ok {
 				return
+			}
+			if session.IsProjectMain {
+				if session.Status != "active" {
+					writeError(w, http.StatusBadRequest, "chat session is archived")
+					return
+				}
+				if session.ProjectID.Valid {
+					proj, projErr := h.Queries.GetProjectInWorkspace(r.Context(), db.GetProjectInWorkspaceParams{
+						ID:          session.ProjectID,
+						WorkspaceID: session.WorkspaceID,
+					})
+					if projErr != nil {
+						if isNotFound(projErr) {
+							writeError(w, http.StatusNotFound, "chat session not found")
+						} else {
+							writeError(w, http.StatusInternalServerError, "failed to load project")
+						}
+						return
+					}
+					if proj.ArchivedAt.Valid {
+						writeProjectArchived(w)
+						return
+					}
+				}
 			}
 			params.ChatSessionID = session.ID
 		}
@@ -578,6 +685,17 @@ func (h *Handler) UploadFile(w http.ResponseWriter, r *http.Request) {
 			params.ChatSessionID = task.ChatSessionID
 		}
 
+		// Every field is validated; check the storage limit before writing
+		// the object, so a refused upload stores nothing.
+		if err := h.storageQuota().Admit(r.Context(), params.WorkspaceID, params.SizeBytes, service.StorageSourceUpload); err != nil {
+			// The role read with membership above decides, so a failed
+			// second lookup cannot show a guest the workspace's usage.
+			if !writeStorageLimitReached(w, err, !projectaccess.IsGuestRole(member.Role)) {
+				writeError(w, http.StatusInternalServerError, "upload failed")
+			}
+			return
+		}
+
 		if dimensions, ok := imagemetadata.Dimensions(data); ok {
 			params.Width = pgtype.Int4{Int32: dimensions.Width, Valid: true}
 			params.Height = pgtype.Int4{Int32: dimensions.Height, Valid: true}
@@ -619,10 +737,23 @@ func (h *Handler) UploadFile(w http.ResponseWriter, r *http.Request) {
 				// could leave a committed attachment pointing at a missing object.
 				return
 			}
+			if params.ChatSessionID.Valid {
+				if delErr := h.deleteStoredObjects(r.Context(), h.storedObjectKeys([]string{link})); delErr != nil {
+					slog.Error("chat upload failed after object write: stored object left behind", "key", key, "error", delErr)
+				}
+				if errors.Is(err, pgx.ErrNoRows) {
+					writeError(w, http.StatusNotFound, "chat session not found")
+					return
+				}
+				slog.Error("failed to create chat attachment record", "error", err)
+				writeError(w, http.StatusInternalServerError, "failed to create attachment record")
+				return
+			}
 			slog.Error("failed to create attachment record", "error", err)
 			// S3 upload succeeded but DB record failed — still return the link
 			// so the file is usable. Log the error for investigation.
 		} else {
+			h.prewarmAttachmentThumbnail(att.Attachment())
 			if att.IssueRevision > 0 && att.IssueID.Valid {
 				h.publish(protocol.EventIssueAttachmentsChanged, workspaceID, uploaderType, uploaderID, map[string]any{
 					"issue_id":       uuidToString(att.IssueID),
@@ -642,7 +773,7 @@ func (h *Handler) UploadFile(w http.ResponseWriter, r *http.Request) {
 					})
 				}
 			}
-			writeJSON(w, http.StatusOK, h.attachmentToResponse(att.Attachment(), attachmentURLModeFromRequest(r)))
+			writeJSON(w, http.StatusOK, h.attachmentToResponseForContext(r.Context(), att.Attachment(), attachmentURLModeFromRequest(r)))
 			return
 		}
 
@@ -759,13 +890,34 @@ func (h *Handler) GetAttachmentForDownload(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *Handler) writeSignedAttachmentMetadata(w http.ResponseWriter, r *http.Request, att db.Attachment) {
+	projectChat, err := h.isProjectMainChatAttachment(r.Context(), att)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to resolve chat access")
+		return
+	}
 
 	// Always signed, regardless of what the caller advertised: this endpoint is
 	// the single source of fresh, natively-loadable URLs. Stable-mode callers
 	// (CLI `attachment download`, the web inline-media re-sign hook) exchange a
 	// stable path for a signature HERE, so honoring the capability would break
 	// the very flow that makes stable mode safe elsewhere.
-	resp := h.attachmentToResponse(att, attachmentURLModeSigned)
+	resp := h.attachmentToResponseWithProjectChat(att, attachmentURLModeSigned, projectChat)
+	if projectChat {
+		// Project-chat attachments never emit direct CloudFront/S3 presigned
+		// storage URLs: every download and native preview routes through an
+		// actor-bound proxy capability whose redemption re-verifies live
+		// membership and project visibility.
+		actorUserID := requestUserID(r)
+		actorTaskID := ""
+		if isTaskTokenRequest(r) {
+			actorTaskID = strings.TrimSpace(r.Header.Get("X-Task-ID"))
+		}
+		now := time.Now()
+		resp.DownloadURL = attachmentActorCapabilityPath(resp.ID, actorUserID, actorTaskID, now, false)
+		resp.AttachmentDownloadURL = attachmentActorCapabilityPath(resp.ID, actorUserID, actorTaskID, now, true)
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
 	// Token-mode clients use this authenticated endpoint to replace the
 	// auth-gated API path with a URL that native media elements can load.
 	// Assert the same storage.DownloadPresigner that resolveAttachmentDownloadMode
@@ -855,7 +1007,15 @@ func (h *Handler) loadAttachmentForRequest(w http.ResponseWriter, r *http.Reques
 		WorkspaceID: wsUUID,
 	})
 	if err != nil {
-		writeError(w, http.StatusNotFound, "attachment not found")
+		// Only a missing row (absent, or in another workspace) is a 404. A
+		// failed query is not proof the file is gone: callers such as Quick
+		// Create recovery drop a 404 attachment for good, but retry a 5xx.
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "attachment not found")
+		} else {
+			slog.Error("failed to load attachment", "id", attachmentID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to load attachment")
+		}
 		return db.Attachment{}, false
 	}
 	if !h.requireAttachmentVisible(w, r, workspaceID, att) {
@@ -904,17 +1064,30 @@ func (h *Handler) loadAttachmentForDownload(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusNotFound, "attachment not found")
 		return db.Attachment{}, false
 	}
-	if h.MembershipCache.Get(r.Context(), userID, workspaceID) {
+	// A task token acts only in the workspace it is bound to; Auth stamps
+	// that workspace into X-Workspace-ID. Membership alone is not enough:
+	// the task's user may belong to the attachment's other workspace too.
+	if r.Header.Get("X-Actor-Source") == "task_token" && r.Header.Get("X-Workspace-ID") != workspaceID {
+		writeError(w, http.StatusNotFound, "attachment not found")
+		return db.Attachment{}, false
+	}
+	// A workspace-bound PAT likewise reads only its own workspace's files.
+	if patBoundToOtherWorkspace(r, workspaceID) {
+		writeError(w, http.StatusNotFound, "attachment not found")
+		return db.Attachment{}, false
+	}
+	if !isTaskTokenRequest(r) && h.MembershipCache.Get(r.Context(), userID, workspaceID) {
 		if !h.requireAttachmentVisible(w, r, workspaceID, att) {
 			return db.Attachment{}, false
 		}
 		return att, true
 	}
-	if _, err := h.getWorkspaceMember(r.Context(), userID, workspaceID); err != nil {
+	member, err := h.getWorkspaceMember(r.Context(), userID, workspaceID)
+	if err != nil {
 		writeError(w, http.StatusNotFound, "attachment not found")
 		return db.Attachment{}, false
 	}
-	h.MembershipCache.Set(r.Context(), userID, workspaceID)
+	h.cacheMembership(r.Context(), member)
 	if !h.requireAttachmentVisible(w, r, workspaceID, att) {
 		return db.Attachment{}, false
 	}
@@ -946,6 +1119,17 @@ func (h *Handler) DownloadAttachment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	key := h.Storage.KeyFromURL(att.Url)
+	projectChat, err := h.isProjectMainChatAttachment(r.Context(), att)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to resolve chat access")
+		return
+	}
+	if projectChat {
+		// Always stream project-chat files through the API instead of issuing
+		// a redirect to a time-bounded CDN/S3 URL that would outlive revocation.
+		h.proxyAttachmentDownload(w, r, att, key, false)
+		return
+	}
 	switch h.resolveAttachmentDownloadMode(att.Url) {
 	case attachmentDownloadModeCloudFront:
 		if h.CFSigner == nil {
@@ -1377,7 +1561,9 @@ func normalizeFrameAncestorSource(raw string) (string, bool) {
 
 // GetAttachmentContent — GET /api/attachments/{id}/content
 //
-// Streams the raw bytes of a text-previewable attachment back to the client.
+// Streams the bytes of a text-previewable attachment back to the client. UTF-16
+// files with a byte order mark are converted to UTF-8; everything else is sent
+// unchanged.
 // Exists to (a) bypass CloudFront CORS (not configured) and (b) bypass
 // Content-Disposition: attachment which Chromium honors for iframe document
 // loads. Media types (image/video/audio/pdf) intentionally use download_url
@@ -1385,7 +1571,8 @@ func normalizeFrameAncestorSource(raw string) (string, bool) {
 // the explicit /download route signs redirects as attachment downloads and
 // proxy mode streams with the same media-type policy as storage uploads.
 //
-// Files above the configured preview limit return 413. Anything outside the
+// Files above the configured preview limit return 413. The limit applies to the
+// stored file, before any UTF-16 conversion. Anything outside the
 // text whitelist returns 415.
 
 func (h *Handler) GetAttachmentContent(w http.ResponseWriter, r *http.Request) {
@@ -1431,6 +1618,19 @@ func (h *Handler) GetAttachmentContent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Windows PowerShell 5.1 and Excel save text as UTF-16 with a byte order
+	// mark, and the reply is declared as UTF-8. Anything else is sent as is.
+	// The size limit above applies to the stored file, so a converted reply
+	// can be up to about 1.5x the limit.
+	if bytes.HasPrefix(body, []byte{0xff, 0xfe}) || bytes.HasPrefix(body, []byte{0xfe, 0xff}) {
+		body, _, err = transform.Bytes(unicode.BOMOverride(transform.Nop), body)
+		if err != nil {
+			slog.Error("failed to decode attachment body for preview", "id", attachmentID, "error", err)
+			writeError(w, http.StatusBadGateway, "failed to read attachment body")
+			return
+		}
+	}
+
 	// Always reply as text/plain so a hostile HTML payload can't be
 	// re-interpreted as a document by the browser. The original MIME is
 	// surfaced via X-Original-Content-Type for the client-side dispatcher.
@@ -1457,6 +1657,70 @@ func (h *Handler) GetAttachmentContent(w http.ResponseWriter, r *http.Request) {
 // generated output.
 func isTextPreviewable(contentType, filename string) bool {
 	return attachmentTextPreview.allows(contentType, filename)
+}
+
+// GetAttachmentBinaryPreview — GET /api/attachments/{id}/preview-binary
+//
+// Streams the raw bytes of an allowlisted client-parsed binary attachment
+// (XLSX, DOCX, ZIP, TAR/TGZ/TAR.GZ) back to the browser. Exists for the same
+// reason as GetAttachmentContent: CloudFront does not send CORS headers for
+// script-driven ArrayBuffer fetches.
+//
+// Always replies as application/octet-stream with Content-Disposition:
+// attachment and nosniff so the browser never interprets the response as an
+// active document. Files above the binary preview limit return 413; anything
+// outside the binary whitelist returns 415.
+func (h *Handler) GetAttachmentBinaryPreview(w http.ResponseWriter, r *http.Request) {
+	att, ok := h.loadAttachmentForRequest(w, r)
+	if !ok {
+		return
+	}
+	attachmentID := uuidToString(att.ID)
+
+	if !isBinaryPreviewable(att.ContentType, att.Filename) {
+		writeError(w, http.StatusUnsupportedMediaType, "binary preview not supported for this file type")
+		return
+	}
+
+	if h.Storage == nil {
+		writeFeatureDisabled(w, "storage_not_configured", "storage not configured")
+		return
+	}
+	limit := h.maxBinaryPreviewSizeBytes()
+	if att.SizeBytes > limit {
+		writeError(w, http.StatusRequestEntityTooLarge, "file too large for inline preview")
+		return
+	}
+	key := h.Storage.KeyFromURL(att.Url)
+	reader, err := h.Storage.GetReader(r.Context(), key)
+	if err != nil {
+		slog.Error("failed to open attachment for binary preview", "id", attachmentID, "key", key, "error", err)
+		writeError(w, http.StatusNotFound, "attachment object not found")
+		return
+	}
+	defer reader.Close()
+
+	body, err := io.ReadAll(io.LimitReader(reader, limit+1))
+	if err != nil {
+		slog.Error("failed to read attachment body for binary preview", "id", attachmentID, "error", err)
+		writeError(w, http.StatusBadGateway, "failed to read attachment body")
+		return
+	}
+	if int64(len(body)) > limit {
+		writeError(w, http.StatusRequestEntityTooLarge, "file too large for inline preview")
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", storage.AttachmentContentDisposition(att.Filename))
+	w.Header().Set("X-Original-Content-Type", att.ContentType)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	h.setAttachmentPreviewSecurityHeaders(w)
+	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(body)))
+	if _, err := w.Write(body); err != nil {
+		slog.Error("failed to write attachment binary preview body", "id", attachmentID, "error", err)
+	}
 }
 
 // DeleteAttachment — DELETE /api/attachments/{id}
@@ -1568,8 +1832,8 @@ const attachmentOwnerLockAttempts = 3
 // which is the issue -> comment -> child order LockIssueForDelete,
 // UpdateComment, LockLiveComment and CreateComment all take. Locking the
 // attachment row and then touching its issue is the opposite order, and closes
-// a deadlock cycle with issue teardown: teardown holds the issue and reaches
-// the same attachment through the issue_id cascade.
+// a deadlock cycle with issue teardown: teardown holds the issue and then
+// deletes the same attachment by issue_id (DeleteIssueDependents).
 //
 // The row is re-read under those locks, so a link that committed while this
 // waited is seen before the write; an attachment that gained an owner is
@@ -1601,9 +1865,9 @@ func (h *Handler) attachmentOwnerLockAttempt(ctx context.Context, att db.Attachm
 	defer tx.Rollback(ctx)
 	qtx := h.Queries.WithTx(tx)
 	if att.IssueID.Valid {
-		// A missing issue is not an error here: its cascade took the attachment
+		// A missing issue is not an error here: its delete took the attachment
 		// with it, which the re-read below reports as pgx.ErrNoRows.
-		if _, err := qtx.LockIssueForAttachmentWrite(ctx, db.LockIssueForAttachmentWriteParams{
+		if _, err := qtx.LockIssueForWrite(ctx, db.LockIssueForWriteParams{
 			ID:          att.IssueID,
 			WorkspaceID: att.WorkspaceID,
 		}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -1638,22 +1902,27 @@ func (h *Handler) attachmentOwnerLockAttempt(ctx context.Context, att db.Attachm
 	return fresh, tx.Commit(ctx)
 }
 
-// deleteS3Object removes a single file from S3 by its CDN URL.
+// deleteS3Object removes a single file, and its thumbnail, from S3 by its CDN URL.
 func (h *Handler) deleteS3Object(ctx context.Context, url string) {
 	if h.Storage == nil || url == "" {
 		return
 	}
-	h.Storage.Delete(ctx, h.Storage.KeyFromURL(url))
+	h.deleteS3Objects(ctx, []string{url})
 }
 
-// deleteS3Objects removes multiple files from S3 by their CDN URLs.
+// deleteS3Objects removes multiple files, and their thumbnails, from S3 by
+// their CDN URLs.
 func (h *Handler) deleteS3Objects(ctx context.Context, urls []string) {
 	if h.Storage == nil || len(urls) == 0 {
 		return
 	}
-	keys := make([]string, len(urls))
-	for i, u := range urls {
-		keys[i] = h.Storage.KeyFromURL(u)
+	keys := make([]string, 0, len(urls))
+	for _, u := range urls {
+		key := h.Storage.KeyFromURL(u)
+		keys = append(keys, key)
+		if thumbKey, ok := thumbnail.StorageKey(key); ok {
+			keys = append(keys, thumbKey)
+		}
 	}
 	h.Storage.DeleteKeys(ctx, keys)
 }

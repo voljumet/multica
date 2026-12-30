@@ -14,15 +14,17 @@ import type { GitHubPullRequestState, IssuePullRequestSummary } from "@multica/c
 import { cn } from "@multica/ui/lib/utils";
 import { useSingleRowFit } from "../../common/single-row-fit";
 import { useT } from "../../i18n";
+import { rowLinkInteractiveProps } from "../../navigation/use-row-link";
+import { isIosStandalonePwa } from "../../platform/standalone";
 
 export const PULL_REQUEST_STATE_ICON: Record<
   GitHubPullRequestState,
   { icon: React.ComponentType<{ className?: string }>; className: string }
 > = {
-  open: { icon: GitPullRequestArrow, className: "text-emerald-600 dark:text-emerald-400" },
+  open: { icon: GitPullRequestArrow, className: "text-pr-open dark:text-pr-open-dark" },
   draft: { icon: GitPullRequestDraft, className: "text-muted-foreground" },
-  merged: { icon: GitMerge, className: "text-violet-600 dark:text-violet-400" },
-  closed: { icon: GitPullRequestClosed, className: "text-rose-600 dark:text-rose-400" },
+  merged: { icon: GitMerge, className: "text-pr-merged dark:text-pr-merged-dark" },
+  closed: { icon: GitPullRequestClosed, className: "text-pr-closed dark:text-pr-closed-dark" },
 };
 
 const EMPTY: readonly IssuePullRequestSummary[] = [];
@@ -52,10 +54,12 @@ const CHIP_GAP = 4;
 // Room for "+N" (up to "+99" at text-micro) beside the chips that fit.
 const OVERFLOW_RESERVE = 24;
 
+const stopPress = (e: React.SyntheticEvent) => e.stopPropagation();
+
 /**
  * Compact "state icon + #number" chips for issue cards, rows and table cells.
- * Board cards and list rows sit inside the issue link, so their chips stay
- * plain text; the table cell has no wrapping link and opens the PR instead.
+ * Keep these anchors outside the issue link. On iOS, the native long-press
+ * menu takes its Copy destination from the anchor, not a click handler.
  *
  * The group fits whatever width its slot gives it: the newest PRs that fit at
  * their natural width are shown and "+N" counts every PR that is not. At
@@ -65,14 +69,11 @@ const OVERFLOW_RESERVE = 24;
 export function IssuePullRequestChips({
   pullRequests,
   max,
-  linked = false,
   className,
 }: {
   pullRequests: readonly IssuePullRequestSummary[];
   /** Most chips to show even when more would fit. */
   max: number;
-  /** Render each chip as a link to the PR. Never inside another link. */
-  linked?: boolean;
   className?: string;
 }) {
   const { t } = useT("issues");
@@ -106,6 +107,11 @@ export function IssuePullRequestChips({
 
   const chipClass =
     "inline-flex min-w-0 max-w-[140px] items-center gap-1 rounded-full bg-muted/60 px-1.5 py-0.5 text-micro text-muted-foreground tabular-nums";
+  const linkClass = cn(
+    chipClass,
+    // Inset: the chip row clips overflow, which would cut an outer ring.
+    "cursor-pointer transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+  );
   const chipContent = (pr: IssuePullRequestSummary, label: string) => {
     const cfg = isKnownState(pr.state)
       ? PULL_REQUEST_STATE_ICON[pr.state]
@@ -139,7 +145,7 @@ export function IssuePullRequestChips({
         {visible.map((pr) => {
           const label = stateLabel(pr.state);
           const title = `${pr.repo_owner}/${pr.repo_name}#${pr.number} · ${label}${pr.title ? `\n${pr.title}` : ""}`;
-          return linked ? (
+          return (
             <a
               key={pr.id}
               href={pr.html_url}
@@ -147,21 +153,17 @@ export function IssuePullRequestChips({
               rel="noreferrer noopener"
               title={title}
               data-testid="issue-pull-request-chip"
-              className={cn(chipClass, "hover:bg-accent hover:text-foreground")}
-              onClick={(event) => event.stopPropagation()}
-              onAuxClick={(event) => event.stopPropagation()}
+              className={linkClass}
+              {...rowLinkInteractiveProps}
+              onMouseDown={stopPress}
+              onPointerDown={stopPress}
+              onContextMenu={(event) => {
+                // Keep the existing issue context menu for desktop right-click.
+                if (isIosStandalonePwa()) event.stopPropagation();
+              }}
             >
               {chipContent(pr, label)}
             </a>
-          ) : (
-            <span
-              key={pr.id}
-              title={title}
-              data-testid="issue-pull-request-chip"
-              className={chipClass}
-            >
-              {chipContent(pr, label)}
-            </span>
           );
         })}
         {hidden > 0 && (

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Tag, Plus, Settings2 } from "@multica/ui/icons";
 import { toast } from "sonner";
@@ -10,6 +10,7 @@ import { useWorkspacePaths } from "@multica/core/paths";
 import {
   labelListOptions,
   issueLabelsOptions,
+  type IssueLabelsSource,
   resourceLabelsOptions,
   useAttachLabel,
   useDetachLabel,
@@ -26,6 +27,7 @@ import {
   PickerEmpty,
 } from "./property-picker";
 import { useT } from "../../../i18n";
+import { paletteColor } from "@multica/core/appearance";
 
 interface LabelPickerProps {
   /**
@@ -35,6 +37,9 @@ interface LabelPickerProps {
    * issue once it's created.
    */
   issueId?: string;
+  /** The loaded issue. Its payload carries its labels, so chips are there from
+   *  the first frame and the picker doesn't request them. */
+  issue?: IssueLabelsSource;
   /**
    * The skill whose labels are edited. Switches the picker to the skill label
    * catalog; skill labels never draft, so this always runs in attached mode.
@@ -52,9 +57,8 @@ interface LabelPickerProps {
    *  sidebars so a newly-added field immediately enters edit state. */
   defaultOpen?: boolean;
   /** Custom trigger element (e.g. a `PillButton` for the create toolbar).
-   *  When set, the attached-label chips render inside it without their own
-   *  × affordance — a remove <button> can't nest inside a trigger <button>,
-   *  so removal happens by toggling the label off in the open picker. */
+   *  Without it the chips sit in a property row, outlined like the options of
+   *  a custom property. */
   triggerRender?: React.ReactElement;
   /** Hover tooltip naming the property; hidden while the picker is open. */
   tooltip?: React.ReactNode;
@@ -100,6 +104,7 @@ function pickInlineColor(name: string): string {
  */
 export function LabelPicker({
   issueId,
+  issue,
   skillId,
   selectedIds = [],
   onSelectedIdsChange,
@@ -125,6 +130,13 @@ export function LabelPicker({
   // for an error the user didn't cause. A ref closes the window cleanly.
   const creatingRef = useRef(false);
 
+  // A create request may finish after the user edits the controlled draft
+  // selection. Read the latest committed props when that response arrives.
+  const draftSelectionRef = useRef({ selectedIds, onSelectedIdsChange });
+  useLayoutEffect(() => {
+    draftSelectionRef.current = { selectedIds, onSelectedIdsChange };
+  }, [selectedIds, onSelectedIdsChange]);
+
   const resourceType: LabelScope = skillId !== undefined ? "skill" : "issue";
   // Draft mode when no issue exists yet: hold selection in the caller instead
   // of hitting the attach/detach endpoints.
@@ -134,7 +146,7 @@ export function LabelPicker({
   const { data: allLabels = [] } = useQuery(labelListOptions(wsId, resourceType));
   // Both by-resource reads disable themselves for an empty id, so only the
   // one matching this picker's resource ever fires.
-  const { data: issueLabels = [] } = useQuery(issueLabelsOptions(wsId, issueId ?? ""));
+  const { data: issueLabels = [] } = useQuery(issueLabelsOptions(wsId, issueId ?? "", issue));
   const { data: skillLabels = [] } = useQuery(
     resourceLabelsOptions(wsId, "skill", skillId ?? ""),
   );
@@ -172,14 +184,6 @@ export function LabelPicker({
   const exactMatch = allLabels.some((l) => l.name.toLowerCase() === queryLower);
   const canCreate = query.length > 0 && !exactMatch && !create.isPending;
 
-  const removeLabel = (labelId: string) => {
-    if (isDraft) {
-      onSelectedIdsChange?.(selectedIds.filter((id) => id !== labelId));
-    } else {
-      detach.mutate(labelId);
-    }
-  };
-
   const toggle = (labelId: string) => {
     if (isDraft) {
       onSelectedIdsChange?.(
@@ -203,7 +207,10 @@ export function LabelPicker({
       {
         onSuccess: (label) => {
           if (isDraft) {
-            onSelectedIdsChange?.([...selectedIds, label.id]);
+            const latest = draftSelectionRef.current;
+            if (!latest.selectedIds.includes(label.id)) {
+              latest.onSelectedIdsChange?.([...latest.selectedIds, label.id]);
+            }
           } else {
             attach.mutate(label.id);
           }
@@ -228,13 +235,13 @@ export function LabelPicker({
 
   const hasLabels = selectedLabels.length > 0;
 
-  // In a custom trigger (PillButton) the trigger is itself a button, so the
-  // chips can't carry their own remove button. Otherwise fall back to the
-  // chip-wrap div used by the issue-detail sidebar.
+  // Without a custom trigger the chips sit in a property row. `py-1.5` puts
+  // the first line of 20px chips at the centre of a 32px row, level with the
+  // row's label, however many lines the chips wrap onto.
   const resolvedTriggerRender =
     triggerRender ??
     (hasLabels ? (
-      <div className="flex flex-wrap items-center gap-1 cursor-pointer rounded-xs px-1 -mx-1 hover:bg-accent/30 transition-colors" />
+      <div className="flex flex-wrap items-center gap-1 cursor-pointer rounded-xs px-1 -mx-1 py-1.5 hover:bg-accent/30 transition-colors" />
     ) : undefined);
 
   return (
@@ -257,11 +264,7 @@ export function LabelPicker({
           hasLabels ? (
             <>
               {selectedLabels.map((l) => (
-                <LabelChip
-                  key={l.id}
-                  label={l}
-                  onRemove={triggerRender ? undefined : () => removeLabel(l.id)}
-                />
+                <LabelChip key={l.id} label={l} variant={triggerRender ? "fill" : "outline"} />
               ))}
             </>
           ) : (
@@ -294,7 +297,7 @@ export function LabelPicker({
             >
               <span
                 className="inline-block h-3 w-3 shrink-0 rounded-full"
-                style={{ backgroundColor: label.color }}
+                style={{ backgroundColor: paletteColor(label.color) }}
                 aria-hidden
               />
               <span className="truncate">{label.name}</span>
@@ -310,7 +313,7 @@ export function LabelPicker({
             </span>
             <span
               className="ml-auto inline-block h-3 w-3 shrink-0 rounded-full"
-              style={{ backgroundColor: pickInlineColor(query) }}
+              style={{ backgroundColor: paletteColor(pickInlineColor(query)) }}
               aria-hidden
             />
           </PickerItem>

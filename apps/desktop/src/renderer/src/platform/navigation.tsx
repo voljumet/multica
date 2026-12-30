@@ -22,7 +22,10 @@ import {
   openWorkspaceInNewWindow,
   otherWindowWorkspaces,
 } from "./workspace-windows";
-import { parseIssueWindowPath } from "../../../shared/issue-window";
+import {
+  parseDocWindowPath,
+  parseIssueWindowPath,
+} from "../../../shared/entity-window";
 
 function requireRuntimeAppUrl(scope: string): string {
   const runtimeConfig = window.desktopAPI.runtimeConfig;
@@ -137,7 +140,10 @@ export function routeContentLinkPath(
   requestOpenTab(path, "", { activate: disposition === "foreground-tab" });
 }
 
-/** A desktop deep link explicitly targets its URL, including a new comment. */
+/**
+ * A desktop deep link (an issue or a chat session) explicitly targets its URL,
+ * including a new comment or the chat session to select.
+ */
 export function routeIssueDeepLinkPath(path: string): void {
   const store = useTabStore.getState();
   const slug = workspaceSlugForPath(path);
@@ -248,7 +254,7 @@ export function DesktopNavigationProvider({
       openInNewTab: (
         path: string,
         title?: string,
-        opts?: { activate?: boolean },
+        opts?: { activate?: boolean; allowDuplicate?: boolean },
       ) => {
         // Cross-workspace "open in new tab" switches workspace and opens
         // the path there (focus follows the user), REGARDLESS of
@@ -268,12 +274,25 @@ export function DesktopNavigationProvider({
           }
           return;
         }
+        if (opts?.allowDuplicate) {
+          const tabId = store.addTab(path, title ?? "");
+          if (tabId && opts.activate) store.setActiveTab(tabId);
+          return;
+        }
         requestOpenTab(path, title ?? "", { activate: opts?.activate });
       },
       openWorkspaceInNewWindow,
       openIssueInNewWindow: (path: string, title: string) => {
         if (!parseIssueWindowPath(path)) return;
+        if (typeof window.desktopAPI.openEntityWindow === "function") {
+          void window.desktopAPI.openEntityWindow({ path, title });
+          return;
+        }
         void window.desktopAPI.openIssueWindow({ path, title });
+      },
+      openDocInNewWindow: (path: string, title: string) => {
+        if (!parseDocWindowPath(path)) return;
+        void window.desktopAPI.openEntityWindow?.({ path, title });
       },
       workspacesInOtherWindows: () => [...otherWindowWorkspaces()],
       getShareableUrl: (path: string) => `${appUrl}${path}`,

@@ -3,18 +3,19 @@
 import { useState, type ReactNode } from "react";
 import {
   AlertCircle,
+  Archive,
   Copy,
   ExternalLink,
   RotateCcw,
   Send,
   Settings2,
   Square,
-  Trash2,
 } from "@multica/ui/icons";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type { Agent } from "@multica/core/types";
 import type { AgentPresenceDetail } from "@multica/core/agents";
+import { isArchivableAgent, isMikaAgent } from "@multica/core/onboarding";
 import { api } from "@multica/core/api";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { useWorkspacePaths } from "@multica/core/paths";
@@ -37,6 +38,7 @@ import { useT } from "../../i18n";
 import { AppLink, useIntentNavigate } from "../../navigation";
 import { CollectionRowMenu } from "../../layout/collection-list";
 import { DeployAgentModal } from "./deploy-agent-modal";
+import { V1AgentSidebarMenuItem } from "../../layout/v1-agent-sidebar-toggle";
 
 interface AgentRowActionsProps {
   agent: Agent;
@@ -54,6 +56,8 @@ interface AgentRowActionsProps {
   leading?: ReactNode;
   /** For rows that open the menu only on right-click. */
   triggerHidden?: boolean;
+  /** Optional pre-computed latest 1:1 DM timestamp for V1 sidebar toggle. */
+  lastChatAt?: number;
 }
 
 /**
@@ -69,6 +73,7 @@ export function AgentRowActions({
   duplicateHref,
   leading,
   triggerHidden,
+  lastChatAt,
 }: AgentRowActionsProps) {
   const { t } = useT("agents");
   const { t: tCommon } = useT("common");
@@ -91,15 +96,11 @@ export function AgentRowActions({
   // branches.
   const showStop = canManage && !isArchived && hasActiveWork;
   const showDuplicate = !isArchived; // any workspace member can duplicate
-  // Multica's built-in agents cannot be archived — the server refuses it, and
-  // the workspace's entry point runs through one. Hide the action rather than
-  // let it fail with a toast.
-  const isSystemAgent = !!agent.system_key;
-  const showArchive = canManage && !isArchived && !isSystemAgent;
+  const showArchive = canManage && !isArchived && isArchivableAgent(agent);
   const showRestore = canManage && isArchived;
   // Absent for Multica's built-in agents — deploying a template to a
   // workspace makes no sense for an agent that is already in every one.
-  const showDeploy = !isArchived && !isSystemAgent;
+  const showDeploy = !isArchived && !agent.system_key;
 
   const invalidateAgents = () => {
     qc.invalidateQueries({ queryKey: workspaceKeys.agents(wsId) });
@@ -177,6 +178,11 @@ export function AgentRowActions({
           <Settings2 className="h-3.5 w-3.5" />
           {t(($) => $.detail.settings)}
         </DropdownMenuItem>
+        <V1AgentSidebarMenuItem
+          entry={{ kind: "agent", agent }}
+          lastChatAt={lastChatAt}
+          iconClassName="h-3.5 w-3.5"
+        />
         {showStop && (
           <DropdownMenuItem
             onClick={() => setConfirmCancel(true)}
@@ -210,7 +216,7 @@ export function AgentRowActions({
               variant="destructive"
               onClick={() => setConfirmArchive(true)}
             >
-              <Trash2 className="h-3.5 w-3.5" />
+              <Archive className="h-3.5 w-3.5" />
               {t(($) => $.row_actions.archive)}
             </DropdownMenuItem>
           </>
@@ -279,6 +285,7 @@ export function AgentRowActions({
                   </AlertDialogTitle>
                   <AlertDialogDescription>
                     {t(($) => $.row_actions.archive_dialog_description)}
+                    {isMikaAgent(agent) && t(($) => $.row_actions.archive_dialog_mika_note)}
                   </AlertDialogDescription>
                 </div>
               </div>

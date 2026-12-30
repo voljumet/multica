@@ -47,6 +47,11 @@ func TestPrivateProjectQuickCreateDispatchOmitsPrompt(t *testing.T) {
 	ctx := context.Background()
 	fx := testutil.New(testPool, testWorkspaceID, testUserID)
 	project := fx.Project(t, "Private client project", testutil.Cols{"visibility": "private"})
+	// The run's human and the agent's owner are the same user, who has to be
+	// a project member for the run to exist at all.
+	fx.InsertNoID(t, "project_member", testutil.Cols{
+		"workspace_id": testWorkspaceID, "project_id": project, "user_id": testUserID,
+	}, "project_id = $1 AND user_id = $2", project, testUserID)
 	runtime := fx.Runtime(t, "Dispatch runtime")
 	agent := fx.Agent(t, "Dispatch agent", runtime)
 	q := db.New(testPool)
@@ -60,7 +65,7 @@ func TestPrivateProjectQuickCreateDispatchOmitsPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_, _ = testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE id=$1`, task.ID)
+		_, _ = testPool.Exec(context.Background(), testutil.DeleteTaskByID, task.ID)
 	})
 	claimed, err := tasks.ClaimTask(ctx, ppUUID(agent))
 	if err != nil || claimed == nil {

@@ -88,11 +88,14 @@ export default function AddResourceRoute() {
           onPress={onSubmit}
           disabled={!valid || submitting}
           hitSlop={6}
-          className={`px-3 py-1.5 rounded-md ${
+          className={`shrink-0 px-3 py-1.5 rounded-md ${
             !valid || submitting ? "opacity-50" : "active:bg-secondary"
           }`}
         >
-          <Text className="text-sm font-semibold text-primary">
+          <Text
+            className="text-sm font-semibold text-primary"
+            numberOfLines={1}
+          >
             {submitting ? t("resources.attaching") : t("resources.attach")}
           </Text>
         </Pressable>
@@ -119,6 +122,7 @@ export default function AddResourceRoute() {
           <TextField
             value={ref}
             onChangeText={setRef}
+            // eslint-disable-next-line no-restricted-syntax -- literal Git default branch name
             placeholder="main"
             autoCapitalize="none"
             autoCorrect={false}
@@ -136,7 +140,7 @@ export default function AddResourceRoute() {
           <TextField
             value={label}
             onChangeText={setLabel}
-            placeholder="e.g. Backend"
+            placeholder={t("resources.label_placeholder")}
           />
         </View>
       </View>

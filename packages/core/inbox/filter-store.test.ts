@@ -149,6 +149,31 @@ describe("notification dimensions", () => {
     expect(notComment[0]?.details?.comment_id).toBe("c-1");
   });
 
+  it("presents the chosen match under the newest match's identity, read state and place", () => {
+    const at = (minute: number) => `2026-08-23T00:0${minute}:00Z`;
+    const rows = [
+      item("mention", "todo", "high", { issue_id: "a", type: "mentioned", read: true, created_at: at(1), details: { comment_id: "c-1" } }),
+      item("comment", "todo", "high", { issue_id: "a", type: "new_comment", read: false, created_at: at(5), details: { comment_id: "c-2" } }),
+      item("status", "todo", "high", { issue_id: "a", type: "status_changed", read: false, created_at: at(6), details: null }),
+      item("other", "todo", "high", { issue_id: "b", type: "status_changed", read: true, created_at: at(3), details: null }),
+    ];
+    const seen: string[][] = [];
+    const present = (matches: readonly InboxItem[]) => {
+      seen.push(ids([...matches]));
+      return matches.at(-1)!;
+    };
+    const shown = filterInboxItems(rows, EMPTY_INBOX_FILTERS, { present });
+    expect(shown.map((row) => [row.id, row.type, row.read, row.details?.comment_id])).toEqual([
+      ["status", "mentioned", false, "c-1"],
+      ["other", "status_changed", true, undefined],
+    ]);
+    // Only what the filters leave is offered.
+    seen.length = 0;
+    const comments = filterInboxItems(rows, { ...EMPTY_INBOX_FILTERS, types: ["comment"] }, { present });
+    expect(seen).toEqual([["comment"]]);
+    expect(comments[0]?.details?.comment_id).toBe("c-2");
+  });
+
   it("treats a row without attribution as not matching a sender, and as matching its exclusion", () => {
     const unattributed = [item("unattributed", "todo", "high")];
     expect(filterInboxItems(unattributed, { ...EMPTY_INBOX_FILTERS, actors: ["member:alice"] })).toEqual([]);
@@ -162,6 +187,8 @@ describe("notification dimensions", () => {
     expect(inboxTypeGroup("issue_subscribed")).toBe("assign");
     expect(inboxTypeGroup("children_done")).toBe("change");
     expect(inboxTypeGroup("agent_blocked")).toBe("run");
+    expect(inboxTypeGroup("task_completed")).toBe("run");
+    expect(inboxTypeGroup("review_requested")).toBe("review");
     expect(inboxTypeGroup("quick_create_failed")).toBe("system");
     expect(inboxTypeGroup("something_new")).toBe("system");
   });
